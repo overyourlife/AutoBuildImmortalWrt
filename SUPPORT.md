@@ -64,8 +64,11 @@
 
 **友善 NanoPi R28S** 可在 [25.12.x Rockchip](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-rockchip-25.12.x.yml) 或 [24.10.x Rockchip](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-rockchip-immortalWrt-24.10.x.yml) 的「软路由型号」中选择 `friendlyarm_nanopi-r28s`。两个入口都调用 [R28S 源码工作流](.github/workflows/build-rockchip-r28s.yml)，使用 ImmortalWrt `master`，忽略页面上的版本选择。
 
-- 可调整管理地址、根分区大小和 Docker。R28S 不集成第三方商店，请留空宽带账号密码，刷机后再配置 PPPoE。
-- 在本次运行的 **Artifacts** 下载固件和 SHA256SUMS。三个入口共享下载、ccache 和工具链缓存，首次成功构建后保存。运行摘要会显示缓存命中情况。
+- 25.12.x 入口读取 [apk-custom-packages.sh](shell/apk-custom-packages.sh)，24.10.x 入口读取 [custom-packages.sh](shell/custom-packages.sh)。[R28S 独立入口](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-rockchip-r28s.yml) 可选任一清单或 `none`。定时和工作流文件更新触发的构建默认读 APK 清单。
+- 每次只读取一份清单。保留 `CUSTOM_PACKAGES="$CUSTOM_PACKAGES luci-i18n-ttyd-zh-cn"` 这样的行可选择软件包，加 `#` 注释可取消该行。保存后手动运行，已启动的构建仍使用原提交。系统依赖和基础配置也可能引入同一软件包。
+- R28S 按包名选用 master 的软件包和[已接入的第三方项目](shell/r28s-plugins.py)，不会执行清单里的命令或直接安装旧版本 IPK、APK。缺少对应软件包时会提示。两份清单中的 Run 与 QuickFile 同时启用时优先保留 Run，使用 QuickFile 请先注释 `luci-app-run`。QuickStart 需要勾选 iStore 商店。
+- 可调整管理地址、根分区大小和 Docker。请留空宽带账号密码，刷机后再配置 PPPoE。
+- 在本次运行的 **Artifacts** 下载固件和 SHA256SUMS。`plugins.md` 对照清单列出实际安装及跳过的包，`firmware.manifest` 包含固件内的所有包及版本。三个入口共享下载、ccache 和工具链缓存。
 
 > ### 树莓派1-5 工作流
 | 📦 开发板分类     | 型号               | 厂商        | 处理器型号        | luci版本   |
