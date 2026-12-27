@@ -14,7 +14,7 @@ on:
           - 25.12.2
       profile:
         type: choice
-        description: "软路由型号（R28S 从源码编译，固件在本次运行的 Artifacts）"
+        description: "软路由型号（R28S 读取 apk-custom-packages.sh，固件在 Artifacts）"
         options:
           - linkease_easepi-r1
           - 9tripod_x3568-v4
@@ -96,7 +96,7 @@ on:
           - '3G'
           - '4G'
       enable_store:
-        description: "集成 store 商店（R28S 不适用）"
+        description: "集成 iStore 商店（R28S 的 QuickStart 需要勾选此项）"
         required: false
         type: boolean
         default: false
@@ -134,6 +134,8 @@ jobs:
       contents: read
     uses: ./.github/workflows/build-rockchip-r28s.yml
     with:
+      package_list: apk-custom-packages.sh
+      enable_store: ${{ inputs.enable_store }}
       custom_router_ip: ${{ inputs.custom_router_ip }}
       rootfs_mib: ${{ fromJSON('{"1G":"1024","2G":"2048","3G":"3072","4G":"4096"}')[inputs.rootfs_partsize] }}
       include_docker: ${{ inputs.include_docker == 'yes' }}

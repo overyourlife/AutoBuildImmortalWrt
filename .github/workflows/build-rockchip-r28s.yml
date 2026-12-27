@@ -3,6 +3,12 @@ name: Build NanoPi R28S (ImmortalWrt master)
 on:
   workflow_call:
     inputs:
+      package_list:
+        type: string
+        required: true
+      enable_store:
+        type: boolean
+        default: false
       custom_router_ip:
         type: string
         required: true
@@ -17,6 +23,16 @@ on:
     paths: ['.github/workflows/build-rockchip-r28s.yml']
   workflow_dispatch:
     inputs:
+      package_list:
+        description: '插件清单（从 shell 目录读取包名，none 仅编译基础配置）'
+        required: true
+        type: choice
+        default: 'apk-custom-packages.sh'
+        options: ['apk-custom-packages.sh', 'custom-packages.sh', 'none']
+      enable_store:
+        description: '集成 iStore 商店（QuickStart 需要勾选此项）'
+        type: boolean
+        default: false
       custom_router_ip:
         description: 'LAN 管理地址（私有 IPv4，末段为 1）'
         required: true
@@ -50,8 +66,10 @@ jobs:
     env:
       LAN_IP: ${{ inputs.custom_router_ip || '192.168.100.1' }}
       ROOTFS_MIB: ${{ inputs.rootfs_mib || '1024' }}
-      # 更新本文件时按两个 Rockchip 菜单的默认配置（带 Docker）建立缓存。
+      # 推送构建采用 25.12.x 菜单的默认选项。
       INCLUDE_DOCKER: ${{ (github.event_name == 'push' || inputs.include_docker) && 'yes' || 'no' }}
+      PLUGIN_LIST: ${{ inputs.package_list || 'apk-custom-packages.sh' }}
+      ENABLE_STORE: ${{ inputs.enable_store && 'yes' || 'no' }}
       CCACHE_MAXSIZE: 2G
     steps:
       # 直接检出上游源码，不挂载旧版 ImageBuilder 的 .config 或通用 99-custom.sh。
@@ -63,6 +81,15 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           filter: blob:none
+
+      - name: 获取本次提交的插件清单和 R28S 脚本
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          path: .r28s
+          sparse-checkout: shell
+          persist-credentials: false
 
       - name: 核对设备并设置全新安装的 LAN 地址
         run: |
@@ -104,7 +131,8 @@ jobs:
             libmpc-dev libmpfr-dev libncurses-dev libreadline-dev libssl-dev libtool \
             libyaml-dev lld llvm ninja-build patch pkgconf python3-dev python3-docutils \
             python3-ply python3-pyelftools python3-setuptools rsync subversion swig \
-            texinfo unzip wget xxd xz-utils zlib1g-dev zstd
+            texinfo unzip wget xxd xz-utils zlib1g-dev zstd libclang-dev liblzma-dev \
+            dwarves python3-yaml python3-venv libxml2-dev
 
       - name: 配置 R28S、双网口驱动和中文 LuCI
         run: |
@@ -113,6 +141,7 @@ jobs:
           cat > .config <<EOF
           CONFIG_DEVEL=y
           CONFIG_CCACHE=y
+          CONFIG_AUTOREMOVE=y
           CONFIG_TARGET_rockchip=y
           CONFIG_TARGET_rockchip_armv8=y
           CONFIG_TARGET_rockchip_armv8_DEVICE_friendlyarm_nanopi-r28s=y
@@ -131,15 +160,18 @@ jobs:
           if [[ "$INCLUDE_DOCKER" == yes ]]; then
             echo 'CONFIG_PACKAGE_luci-app-dockerman=y' >> .config
           fi
+          python3 .r28s/shell/r28s-plugins.py configure
           make defconfig
+          python3 .r28s/shell/r28s-plugins.py check
           # Kconfig 对不认识的配置可能静默丢弃。确认设备、PCIe 网卡驱动和管理界面都已选中。
           for option in CCACHE TARGET_rockchip_armv8_DEVICE_friendlyarm_nanopi-r28s \
-              TARGET_ROOTFS_SQUASHFS PACKAGE_kmod-r8169 PACKAGE_luci PACKAGE_luci-i18n-base-zh-cn; do
+              TARGET_ROOTFS_SQUASHFS PACKAGE_kmod-r8169 PACKAGE_luci-i18n-base-zh-cn; do
             grep -Fxq "CONFIG_$option=y" .config || {
               echo "::error::make defconfig 后缺少 CONFIG_$option=y"
               exit 1
             }
           done
+          grep -Eq '^CONFIG_PACKAGE_luci(-nginx)?=y$' .config
           grep -Fxq "CONFIG_TARGET_ROOTFS_PARTSIZE=$ROOTFS_MIB" .config
           if [[ "$INCLUDE_DOCKER" == yes ]]; then
             grep -Fxq 'CONFIG_PACKAGE_luci-app-dockerman=y' .config
@@ -152,7 +184,7 @@ jobs:
           # github.sha 属于工作流仓库。缓存要跟随实际检出的 ImmortalWrt 和 feeds 更新。
           ./scripts/feeds list -s -f > "$RUNNER_TEMP/r28s-feeds"
           config=$(grep -v '^CONFIG_TARGET_ROOTFS_PARTSIZE=' .config | sha256sum | cut -d' ' -f1)
-          sources=$({ git rev-parse HEAD; cat "$RUNNER_TEMP/r28s-feeds"; echo "$config"; } | sha256sum | cut -d' ' -f1)
+          sources=$({ git rev-parse HEAD; cat "$RUNNER_TEMP/r28s-feeds" .r28s/packages.json; echo "$config"; } | sha256sum | cut -d' ' -f1)
           tools=$({
             git ls-tree HEAD Makefile rules.mk config include scripts tools toolchain target/linux/rockchip target/linux/generic
             printf '%s\n' "$config" "$GITHUB_WORKSPACE" "${ImageVersion:-ubuntu-24.04}"
@@ -222,6 +254,7 @@ jobs:
             ((.new_supported_devices // .supported_devices) | index("friendlyarm,nanopi-r28s") != null)' \
             output/metadata.json
           cp "${images[0]}" output/
+          python3 .r28s/shell/r28s-plugins.py report
           ./scripts/diffconfig.sh > output/config.seed
           cp "$RUNNER_TEMP/r28s-feeds" output/feeds.buildinfo
           printf 'ImmortalWrt %s\nLAN %s\nRootFS %s MiB\nDocker %s\n' \
