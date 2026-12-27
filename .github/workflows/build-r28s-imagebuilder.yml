@@ -1,0 +1,254 @@
+name: Build NanoPi R28S ImageBuilder
+
+on:
+  workflow_dispatch:
+    inputs:
+      package_list:
+        description: '预编译的软件包清单（仅更新 ImageBuilder，不发布固件）'
+        type: choice
+        required: true
+        default: 'apk-custom-packages.sh'
+        options: ['apk-custom-packages.sh', 'custom-packages.sh', 'none']
+  workflow_call:
+    inputs:
+      package_list:
+        type: string
+        required: true
+    outputs:
+      builder:
+        value: ${{ jobs.compile.outputs.builder }}
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    outputs:
+      builder: ${{ steps.bundle.outputs.name }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PLUGIN_LIST: ${{ inputs.package_list }}
+      # 只预编译，是否装入固件由第二阶段决定。
+      ENABLE_STORE: 'yes'
+      INCLUDE_DOCKER: 'yes'
+      ROOTFS_MIB: '1024'
+      CCACHE_MAXSIZE: 2G
+    steps:
+      - name: 获取 ImmortalWrt master
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: immortalwrt/immortalwrt
+          ref: master
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: 获取本次提交的插件清单和 R28S 脚本
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          path: .r28s
+          sparse-checkout: shell
+          persist-credentials: false
+
+      - name: 为编译腾出磁盘空间
+        if: runner.environment == 'github-hosted'
+        run: |
+          # 只清理 GitHub 临时虚拟机上本次用不到的预装 SDK。
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h .
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf automake autopoint bison build-essential bzip2 clang cmake cpio curl \
+            device-tree-compiler file flex g++-multilib gawk gettext git gperf help2man \
+            intltool jq libelf-dev libglib2.0-dev libgmp-dev libgnutls28-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses-dev libreadline-dev libssl-dev libtool \
+            libyaml-dev lld llvm ninja-build patch pkgconf python3-dev python3-docutils \
+            python3-ply python3-pyelftools python3-setuptools rsync subversion swig \
+            texinfo unzip wget xxd xz-utils zlib1g-dev zstd libclang-dev liblzma-dev \
+            dwarves python3-yaml python3-venv libxml2-dev
+
+      - name: 配置 R28S、双网口驱动和中文 LuCI
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          cat > .config <<EOF
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
+          CONFIG_IB=y
+          CONFIG_IB_STANDALONE=y
+          CONFIG_USE_APK=y
+          # PassWall 的可选 Rust 组件在当前 feeds 下载失败，清单仍可显式指定独立包。
+          # CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Client is not set
+          # CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Server is not set
+          CONFIG_AUTOREMOVE=y
+          CONFIG_TARGET_rockchip=y
+          CONFIG_TARGET_rockchip_armv8=y
+          CONFIG_TARGET_rockchip_armv8_DEVICE_friendlyarm_nanopi-r28s=y
+          CONFIG_TARGET_ROOTFS_SQUASHFS=y
+          # CONFIG_TARGET_ROOTFS_EXT4FS is not set
+          CONFIG_TARGET_ROOTFS_PARTSIZE=$ROOTFS_MIB
+          CONFIG_PACKAGE_luci=y
+          CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+          CONFIG_PACKAGE_luci-theme-argon=y
+          CONFIG_PACKAGE_luci-app-filemanager=y
+          CONFIG_PACKAGE_luci-app-diskman=y
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_openssh-sftp-server=y
+          EOF
+          if [[ "$INCLUDE_DOCKER" == yes ]]; then
+            echo 'CONFIG_PACKAGE_luci-app-dockerman=y' >> .config
+          fi
+          python3 .r28s/shell/r28s-plugins.py configure
+          make defconfig
+          python3 .r28s/shell/r28s-plugins.py check
+          # Kconfig 对不认识的配置可能静默丢弃。确认设备、PCIe 网卡驱动和管理界面都已选中。
+          for option in IB IB_STANDALONE USE_APK CCACHE TARGET_rockchip_armv8_DEVICE_friendlyarm_nanopi-r28s \
+              TARGET_ROOTFS_SQUASHFS PACKAGE_kmod-r8169 PACKAGE_luci-i18n-base-zh-cn; do
+            grep -Fxq "CONFIG_$option=y" .config || {
+              echo "::error::make defconfig 后缺少 CONFIG_$option=y"
+              exit 1
+            }
+          done
+          grep -Eq '^CONFIG_PACKAGE_luci(-nginx)?=y$' .config
+          grep -Fxq "CONFIG_TARGET_ROOTFS_PARTSIZE=$ROOTFS_MIB" .config
+          grep -Fxq 'CONFIG_PACKAGE_luci-app-store=y' .config
+          if [[ "$INCLUDE_DOCKER" == yes ]]; then
+            grep -Fxq 'CONFIG_PACKAGE_luci-app-dockerman=y' .config
+            grep -Fxq 'CONFIG_PACKAGE_dockerd=y' .config
+          fi
+
+      - name: 计算上游源码和工具链缓存键
+        id: keys
+        run: |
+          # github.sha 属于工作流仓库。缓存要跟随实际检出的 ImmortalWrt 和 feeds 更新。
+          ./scripts/feeds list -s -f > "$RUNNER_TEMP/r28s-feeds"
+          config=$(grep -v '^CONFIG_TARGET_ROOTFS_PARTSIZE=' .config | sha256sum | cut -d' ' -f1)
+          sources=$({ git rev-parse HEAD; cat "$RUNNER_TEMP/r28s-feeds" .r28s/packages.json; echo "$config"; } | sha256sum | cut -d' ' -f1)
+          tools=$({
+            git ls-tree HEAD Makefile rules.mk config include scripts tools toolchain target/linux/rockchip target/linux/generic
+            printf '%s\n' "$config" "$GITHUB_WORKSPACE" "${ImageVersion:-ubuntu-24.04}"
+            gcc -dumpfullversion
+            python3 --version
+          } | sha256sum | cut -d' ' -f1)
+          echo "sources=$sources" >> "$GITHUB_OUTPUT"
+          echo "tools=$tools" >> "$GITHUB_OUTPUT"
+
+      - name: 恢复源码下载缓存
+        id: downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dl
+          key: r28s-dl-v1-${{ steps.keys.outputs.sources }}
+          restore-keys: r28s-dl-v1-
+
+      - name: 恢复 ccache 编译缓存
+        id: objects
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: r28s-ccache-v1-${{ runner.arch }}-${{ steps.keys.outputs.sources }}
+          restore-keys: r28s-ccache-v1-${{ runner.arch }}-
+
+      - name: 精确匹配主机工具和交叉工具链
+        id: toolchain
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            staging_dir/host
+            staging_dir/toolchain-*
+          key: r28s-tools-v1-${{ runner.arch }}-${{ steps.keys.outputs.tools }}
+
+      - name: 记录缓存状态
+        run: |
+          # 精确命中时还原工具源码的 Git 时间，避免全新检出的时间戳触发无效重编译。
+          if [[ '${{ steps.toolchain.outputs.cache-hit }}' == true ]]; then
+            epoch=$(git log -1 --format=%ct -- tools toolchain)
+            find tools toolchain -type f -exec touch -d "@$epoch" {} +
+          fi
+          {
+            echo '### NanoPi R28S · ImmortalWrt master'
+            echo '| 缓存 | 恢复状态 |'
+            echo '| --- | --- |'
+            echo '| 源码下载 | ${{ steps.downloads.outputs.cache-hit == 'true' && '精确命中' || steps.downloads.outputs.cache-hit == 'false' && '复用旧版' || '未命中' }} |'
+            echo '| ccache | ${{ steps.objects.outputs.cache-hit == 'true' && '精确命中' || steps.objects.outputs.cache-hit == 'false' && '复用旧版' || '未命中' }} |'
+            echo '| 工具链 | ${{ steps.toolchain.outputs.cache-hit == 'true' && '精确命中' || '未命中' }} |'
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 下载并编译 ImageBuilder、内核和本地 APK 仓库
+        run: |
+          # 并行失败后只打印重试日志的结尾，避免 Actions 截断真正的错误。
+          retry_verbose() {
+            make -j1 V=s "$@" > "$RUNNER_TEMP/retry.log" 2>&1 || {
+              tail -n 120 "$RUNNER_TEMP/retry.log"
+              exit 1
+            }
+          }
+          make -j8 download || retry_verbose download
+          make -j"$(nproc)" || retry_verbose
+
+      - name: 检查设备、工具和本地包并生成索引
+        id: bundle
+        run: |
+          archives=(bin/targets/rockchip/armv8/*-imagebuilder-*rockchip-armv8*.tar.zst)
+          [[ ${#archives[@]} == 1 && -s "${archives[0]}" ]]
+          mkdir bundle "$RUNNER_TEMP/ib"
+          cp "${archives[0]}" bundle/builder.tar.zst
+          tar --zstd -xf bundle/builder.tar.zst -C "$RUNNER_TEMP/ib" --strip-components=1
+          (
+            cd "$RUNNER_TEMP/ib"
+            make -s info > "$RUNNER_TEMP/profiles.txt"
+            grep -F 'friendlyarm_nanopi-r28s:' "$RUNNER_TEMP/profiles.txt"
+            test -x staging_dir/host/bin/fwtool
+            find staging_dir -name 'nanopi-zero2-rk3528-u-boot-rockchip.bin' | grep .
+            test ! -e keys/local-private-key.pem
+            for pkg in kernel kmod-r8169 luci-i18n-base-zh-cn luci-app-dockerman luci-app-store; do
+              compgen -G "packages/$pkg-*.apk" > /dev/null || {
+                echo "::error::独立 ImageBuilder 缺少 $pkg"
+                exit 1
+              }
+            done
+          )
+          cp "$RUNNER_TEMP/r28s-feeds" bundle/feeds.buildinfo
+          ./scripts/diffconfig.sh > bundle/config.seed
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re, subprocess
+          P = pathlib.Path
+          with open("bundle/builder.tar.zst", "rb") as f:
+              digest = hashlib.file_digest(f, "sha256").hexdigest()
+          metadata = json.loads(P(".r28s/packages.json").read_text())
+          metadata.update(format=1, board="friendlyarm_nanopi-r28s", sha256=digest,
+                          revision=subprocess.check_output(["git","rev-parse","HEAD"], text=True).strip(),
+                          run=os.environ["GITHUB_RUN_ID"], attempt=os.environ["GITHUB_RUN_ATTEMPT"],
+                          packages=sorted(set(re.findall(r"^CONFIG_PACKAGE_(\S+)=y$", P(".config").read_text(), re.M))))
+          P("bundle/catalog.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2)+"\n")
+          PY
+          echo "name=R28S-IB-v1-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          du -h bundle/builder.tar.zst
+
+      - name: 保存可复用的独立 ImageBuilder
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.bundle.outputs.name }}
+          path: bundle/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+      - name: 保存供快速匹配的轻量索引
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: R28S-Catalog-v1-${{ github.run_attempt }}
+          path: bundle/catalog.json
+          if-no-files-found: error
+          retention-days: 90
