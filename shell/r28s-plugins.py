@@ -104,7 +104,8 @@ def app_for(name):
     return "luci-app-" + match[1] if match else name
 
 
-def configure():
+def selection():
+    """Resolve the same package names for the compiler and ImageBuilder."""
     filename = os.environ["PLUGIN_LIST"]
     if filename not in (*LISTS, "none"):
         raise ValueError("未知插件清单")
@@ -140,6 +141,11 @@ def configure():
     for name in ("quickstart", "quickfile", "easytier"):
         if "luci-app-" + name in needed and name not in excluded:
             needed.add(name)
+    return filename, request, selected, excluded, skipped, needed
+
+
+def configure():
+    filename, request, selected, excluded, skipped, needed = selection()
     pins = {}
     for trigger, (repo, revision, folders) in SOURCES.items():
         if trigger not in needed:
