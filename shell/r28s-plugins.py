@@ -61,6 +61,27 @@ def read_list(text):
     return wanted
 
 
+def pin_easytier(recipe):
+    # The upstream recipe uses wget at build time. Let ImmortalWrt verify
+    # and cache the official AArch64 release during make download instead.
+    text = recipe.read_text()
+    include = "include $(INCLUDE_DIR)/package.mk"
+    if text.count(include) != 1 or "$(or $(EASYTIER_VERSION),2.7.0)" not in text:
+        raise RuntimeError("请核对 EasyTier 版本和下载校验值")
+    text = text.replace(include, """PKG_SOURCE:=easytier-linux-aarch64-v2.7.0.zip
+PKG_SOURCE_URL:=https://github.com/EasyTier/EasyTier/releases/download/v2.7.0
+PKG_HASH:=8abc5d850ad140cd071475a2dd2b4b135f7e0e8b7271897f01fc08a5c0a9c1b0
+
+""" + include)
+    text, count = re.subn(r"^define Build/Prepare\n.*?^endef$", """define Build/Prepare
+\tmkdir -p $(PKG_BUILD_DIR)
+\tunzip -o -j $(DL_DIR)/$(PKG_SOURCE) -d $(PKG_BUILD_DIR)
+endef""", text, flags=re.M | re.S)
+    if count != 1 or "wget " in text:
+        raise RuntimeError("EasyTier 的下载逻辑发生变化")
+    recipe.write_text(text)
+
+
 def fetch_source(repo, revision, folders):
     with tempfile.TemporaryDirectory() as temp:
         def git(*args):
@@ -74,6 +95,8 @@ def fetch_source(repo, revision, folders):
                 raise RuntimeError(f"{repo} 缺少 {folder}/Makefile")
         for folder in folders:
             shutil.copytree(Path(temp) / folder, EXTRA / Path(folder).name, symlinks=True)
+        if "easytier" in folders:
+            pin_easytier(EXTRA / "easytier" / "Makefile")
 
 
 def app_for(name):
