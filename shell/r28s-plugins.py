@@ -131,6 +131,12 @@ def configure():
             skip({name}, "清单已排除对应应用")
 
     needed = selected | {app_for(p) for p in selected}
+    # iStore selects GNU tar with XZ support. xz depends on the xz-utils
+    # menu without selecting it, so defconfig otherwise drops both apps.
+    if needed & {"luci-app-store", "tar", "xz"}:
+        needed.add("xz-utils")
+    if "luci-app-store" in needed:
+        needed.add("luci-compat")
     for name in ("quickstart", "quickfile", "easytier"):
         if "luci-app-" + name in needed and name not in excluded:
             needed.add(name)
@@ -196,6 +202,19 @@ def report(final=False):
         installed = set(re.findall(r"^CONFIG_PACKAGE_(\S+)=y$", Path(".config").read_text(), re.M))
     if not installed:
         raise RuntimeError("软件包清单为空，无法核验")
+
+    if not final and data["request"].get("luci-app-store"):
+        chain = ["xz-utils", "xz", "tar", "luci-compat", "luci-app-store", "quickstart", "luci-app-quickstart"]
+        print("iStore 配置:", " ".join(f"{p}={'y' if p in installed else 'n'}" for p in chain))
+        missing = {"luci-app-store", "luci-app-quickstart"} - installed
+        if missing:
+            current = ""
+            for line in Path("tmp/.config-package.in").read_text().splitlines():
+                match = re.match(r"\s*(?:menu)?config\s+(\S+)", line)
+                if match:
+                    current = match[1].removeprefix("PACKAGE_")
+                if current in missing and line.strip().startswith("depends on"):
+                    print(current, line.strip())
 
     ok, issues = [], []
     for name, expected in data["request"].items():
