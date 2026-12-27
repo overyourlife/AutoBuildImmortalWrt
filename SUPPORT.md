@@ -29,6 +29,7 @@
 | Rockchip瑞芯微    | friendlyarm_nanopi-r2c           | FriendlyARM      | RK3328      | 24.10.x    |
 | Rockchip瑞芯微    | friendlyarm_nanopi-r2c-plus      | FriendlyARM      | RK3328      | 24.10.x    |
 | Rockchip瑞芯微    | friendlyarm_nanopi-r2s           | FriendlyARM      | RK3328      | 24.10.x    |
+| Rockchip瑞芯微    | friendlyarm_nanopi-r28s          | FriendlyARM      | RK3528A     | master     |
 | Rockchip瑞芯微    | friendlyarm_nanopi-r3s           | FriendlyARM      | RK3568      | 24.10.x    |
 | Rockchip瑞芯微    | friendlyarm_nanopi-r4s           | FriendlyARM      | RK3399      | 24.10.x    |
 | Rockchip瑞芯微    | friendlyarm_nanopi-r4se          | FriendlyARM      | RK3399      | 24.10.x    |
@@ -60,6 +61,11 @@
 | Rockchip瑞芯微    | xunlong_orangepi-5-plus          | OrangePi          | RK3588      | 24.10.x    |
 | Rockchip瑞芯微    | xunlong_orangepi-r1-plus         | OrangePi          | RK3328        | 24.10.x    |
 | Rockchip瑞芯微    | xunlong_orangepi-r1-plus-lts     | OrangePi          | RK3328        | 24.10.x    |
+
+**友善 NanoPi R28S** 可在 [25.12.x Rockchip](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-rockchip-25.12.x.yml) 或 [24.10.x Rockchip](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-rockchip-immortalWrt-24.10.x.yml) 的「软路由型号」中选择 `friendlyarm_nanopi-r28s`。两个入口都调用 [R28S 源码工作流](.github/workflows/build-rockchip-r28s.yml)，使用 ImmortalWrt `master`，忽略页面上的版本选择。
+
+- 可调整管理地址、根分区大小和 Docker。R28S 不集成第三方商店，请留空宽带账号密码，刷机后再配置 PPPoE。
+- 在本次运行的 **Artifacts** 下载固件和 SHA256SUMS。三个入口共享下载、ccache 和工具链缓存，首次成功构建后保存。运行摘要会显示缓存命中情况。
 
 > ### 树莓派1-5 工作流
 | 📦 开发板分类     | 型号               | 厂商        | 处理器型号        | luci版本   |
