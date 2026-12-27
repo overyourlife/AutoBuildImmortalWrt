@@ -1,6 +1,17 @@
 name: Build NanoPi R28S (ImmortalWrt master)
 
 on:
+  workflow_call:
+    inputs:
+      custom_router_ip:
+        type: string
+        required: true
+      rootfs_mib:
+        type: string
+        required: true
+      include_docker:
+        type: boolean
+        default: false
   push:
     branches: [master]
     paths: ['.github/workflows/build-rockchip-r28s.yml']
@@ -17,6 +28,10 @@ on:
         type: choice
         default: '1024'
         options: ['1024', '2048', '3072', '4096']
+      include_docker:
+        description: '集成 Docker 和 LuCI Dockerman'
+        type: boolean
+        default: false
   schedule:
     # 在仓库 Actions Variables 中设置 R28S_WEEKLY=true 后，每周日北京时间 03:23 编译。
     - cron: '23 19 * * 6'
@@ -35,6 +50,9 @@ jobs:
     env:
       LAN_IP: ${{ inputs.custom_router_ip || '192.168.100.1' }}
       ROOTFS_MIB: ${{ inputs.rootfs_mib || '1024' }}
+      # 更新本文件时按两个 Rockchip 菜单的默认配置（带 Docker）建立缓存。
+      INCLUDE_DOCKER: ${{ (github.event_name == 'push' || inputs.include_docker) && 'yes' || 'no' }}
+      CCACHE_MAXSIZE: 2G
     steps:
       # 直接检出上游源码，不挂载旧版 ImageBuilder 的 .config 或通用 99-custom.sh。
       - name: 获取 ImmortalWrt master
@@ -93,6 +111,8 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           cat > .config <<EOF
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
           CONFIG_TARGET_rockchip=y
           CONFIG_TARGET_rockchip_armv8=y
           CONFIG_TARGET_rockchip_armv8_DEVICE_friendlyarm_nanopi-r28s=y
@@ -108,9 +128,12 @@ jobs:
           CONFIG_PACKAGE_curl=y
           CONFIG_PACKAGE_openssh-sftp-server=y
           EOF
+          if [[ "$INCLUDE_DOCKER" == yes ]]; then
+            echo 'CONFIG_PACKAGE_luci-app-dockerman=y' >> .config
+          fi
           make defconfig
           # Kconfig 对不认识的配置可能静默丢弃。确认设备、PCIe 网卡驱动和管理界面都已选中。
-          for option in TARGET_rockchip_armv8_DEVICE_friendlyarm_nanopi-r28s \
+          for option in CCACHE TARGET_rockchip_armv8_DEVICE_friendlyarm_nanopi-r28s \
               TARGET_ROOTFS_SQUASHFS PACKAGE_kmod-r8169 PACKAGE_luci PACKAGE_luci-i18n-base-zh-cn; do
             grep -Fxq "CONFIG_$option=y" .config || {
               echo "::error::make defconfig 后缺少 CONFIG_$option=y"
@@ -118,6 +141,68 @@ jobs:
             }
           done
           grep -Fxq "CONFIG_TARGET_ROOTFS_PARTSIZE=$ROOTFS_MIB" .config
+          if [[ "$INCLUDE_DOCKER" == yes ]]; then
+            grep -Fxq 'CONFIG_PACKAGE_luci-app-dockerman=y' .config
+            grep -Fxq 'CONFIG_PACKAGE_dockerd=y' .config
+          fi
+
+      - name: 计算上游源码和工具链缓存键
+        id: keys
+        run: |
+          # github.sha 属于工作流仓库。缓存要跟随实际检出的 ImmortalWrt 和 feeds 更新。
+          ./scripts/feeds list -s -f > "$RUNNER_TEMP/r28s-feeds"
+          config=$(grep -v '^CONFIG_TARGET_ROOTFS_PARTSIZE=' .config | sha256sum | cut -d' ' -f1)
+          sources=$({ git rev-parse HEAD; cat "$RUNNER_TEMP/r28s-feeds"; echo "$config"; } | sha256sum | cut -d' ' -f1)
+          tools=$({
+            git ls-tree HEAD Makefile rules.mk config include scripts tools toolchain target/linux/rockchip target/linux/generic
+            printf '%s\n' "$config" "$GITHUB_WORKSPACE" "${ImageVersion:-ubuntu-24.04}"
+            gcc -dumpfullversion
+            python3 --version
+          } | sha256sum | cut -d' ' -f1)
+          echo "sources=$sources" >> "$GITHUB_OUTPUT"
+          echo "tools=$tools" >> "$GITHUB_OUTPUT"
+
+      - name: 恢复源码下载缓存
+        id: downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dl
+          key: r28s-dl-v1-${{ steps.keys.outputs.sources }}
+          restore-keys: r28s-dl-v1-
+
+      - name: 恢复 ccache 编译缓存
+        id: objects
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: r28s-ccache-v1-${{ runner.arch }}-${{ steps.keys.outputs.sources }}
+          restore-keys: r28s-ccache-v1-${{ runner.arch }}-
+
+      - name: 精确匹配主机工具和交叉工具链
+        id: toolchain
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            staging_dir/host
+            staging_dir/toolchain-*
+          key: r28s-tools-v1-${{ runner.arch }}-${{ steps.keys.outputs.tools }}
+
+      - name: 记录缓存状态
+        run: |
+          # 精确命中时还原工具源码的 Git 时间，避免全新检出的时间戳触发无效重编译。
+          if [[ '${{ steps.toolchain.outputs.cache-hit }}' == true ]]; then
+            epoch=$(git log -1 --format=%ct -- tools toolchain)
+            find tools toolchain -type f -exec touch -d "@$epoch" {} +
+          fi
+          {
+            echo '### NanoPi R28S · ImmortalWrt master'
+            echo '| 缓存 | 恢复状态 |'
+            echo '| --- | --- |'
+            echo '| 源码下载 | ${{ steps.downloads.outputs.cache-hit == 'true' && '精确命中' || steps.downloads.outputs.cache-hit == 'false' && '复用旧版' || '未命中' }} |'
+            echo '| ccache | ${{ steps.objects.outputs.cache-hit == 'true' && '精确命中' || steps.objects.outputs.cache-hit == 'false' && '复用旧版' || '未命中' }} |'
+            echo '| 工具链 | ${{ steps.toolchain.outputs.cache-hit == 'true' && '精确命中' || '未命中' }} |'
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 下载源码并编译
         run: |
@@ -138,9 +223,10 @@ jobs:
             output/metadata.json
           cp "${images[0]}" output/
           ./scripts/diffconfig.sh > output/config.seed
-          ./scripts/feeds list -s -f > output/feeds.buildinfo
-          printf 'ImmortalWrt %s\nLAN %s\nRootFS %s MiB\n' "$(git rev-parse HEAD)" "$LAN_IP" "$ROOTFS_MIB" \
-            | tee output/build.txt >> "$GITHUB_STEP_SUMMARY"
+          cp "$RUNNER_TEMP/r28s-feeds" output/feeds.buildinfo
+          printf 'ImmortalWrt %s\nLAN %s\nRootFS %s MiB\nDocker %s\n' \
+            "$(git rev-parse HEAD)" "$LAN_IP" "$ROOTFS_MIB" "$INCLUDE_DOCKER" > output/build.txt
+          sed 's/^/- /' output/build.txt >> "$GITHUB_STEP_SUMMARY"
           cd output
           sha256sum -- *.img.gz > SHA256SUMS
 
