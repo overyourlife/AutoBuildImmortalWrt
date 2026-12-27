@@ -1,4 +1,123 @@
-grep -Fxq "CONFIG_TARGET_ROOTFS_PARTSIZE=$ROOTFS_MIB" .config
+name: Build NanoPi R28S (ImmortalWrt master)
+
+on:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/build-rockchip-r28s.yml']
+  workflow_dispatch:
+    inputs:
+      custom_router_ip:
+        description: 'LAN 管理地址（私有 IPv4，末段为 1）'
+        required: true
+        type: string
+        default: '192.168.100.1'
+      rootfs_mib:
+        description: '根分区大小（MiB）'
+        required: true
+        type: choice
+        default: '1024'
+        options: ['1024', '2048', '3072', '4096']
+  schedule:
+    # 在仓库 Actions Variables 中设置 R28S_WEEKLY=true 后，每周日北京时间 03:23 编译。
+    - cron: '23 19 * * 6'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name != 'schedule' || vars.R28S_WEEKLY == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+    env:
+      LAN_IP: ${{ inputs.custom_router_ip || '192.168.100.1' }}
+      ROOTFS_MIB: ${{ inputs.rootfs_mib || '1024' }}
+    steps:
+      # 直接检出上游源码，不挂载旧版 ImageBuilder 的 .config 或通用 99-custom.sh。
+      - name: 获取 ImmortalWrt master
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: immortalwrt/immortalwrt
+          ref: master
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: 核对设备并设置全新安装的 LAN 地址
+        run: |
+          grep -Fxq 'TARGET_DEVICES += friendlyarm_nanopi-r28s' target/linux/rockchip/image/armv8.mk || {
+            echo '::error::当前源码缺少 NanoPi R28S 设备定义'
+            exit 1
+          }
+          python3 - <<'PY'
+          import ipaddress, os, pathlib
+          ip = ipaddress.IPv4Address(os.environ["LAN_IP"])
+          nets = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+          if ip.packed[-1] != 1 or not any(ip in ipaddress.ip_network(n) for n in nets):
+              raise SystemExit("请输入末段为 1 的私有 IPv4 地址")
+          if os.environ["ROOTFS_MIB"] not in ("1024", "2048", "3072", "4096"):
+              raise SystemExit("根分区大小无效")
+          # 只修改初始地址，不覆盖保留升级的配置以及上游的网口和防火墙策略。
+          path = pathlib.Path("package/base-files/files/bin/config_generate")
+          src = path.read_text()
+          old = 'lan) ipad=${ipaddr:-"192.168.1.1"}'
+          if src.count(old) != 1:
+              raise SystemExit("上游默认 LAN 地址逻辑有变化，请检查 config_generate")
+          path.write_text(src.replace(old, old.replace("192.168.1.1", str(ip))))
+          PY
+
+      - name: 为编译腾出磁盘空间
+        if: runner.environment == 'github-hosted'
+        run: |
+          # 只清理 GitHub 临时虚拟机上本次用不到的预装 SDK。
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h .
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf automake autopoint bison build-essential bzip2 clang cmake cpio curl \
+            device-tree-compiler file flex g++-multilib gawk gettext git gperf help2man \
+            intltool jq libelf-dev libglib2.0-dev libgmp-dev libgnutls28-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses-dev libreadline-dev libssl-dev libtool \
+            libyaml-dev lld llvm ninja-build patch pkgconf python3-dev python3-docutils \
+            python3-ply python3-pyelftools python3-setuptools rsync subversion swig \
+            texinfo unzip wget xxd xz-utils zlib1g-dev zstd
+
+      - name: 配置 R28S、双网口驱动和中文 LuCI
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          cat > .config <<EOF
+          CONFIG_TARGET_rockchip=y
+          CONFIG_TARGET_rockchip_armv8=y
+          CONFIG_TARGET_rockchip_armv8_DEVICE_friendlyarm_nanopi-r28s=y
+          CONFIG_TARGET_ROOTFS_SQUASHFS=y
+          # CONFIG_TARGET_ROOTFS_EXT4FS is not set
+          CONFIG_TARGET_ROOTFS_PARTSIZE=$ROOTFS_MIB
+          CONFIG_PACKAGE_luci=y
+          CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+          CONFIG_PACKAGE_luci-theme-argon=y
+          CONFIG_PACKAGE_luci-app-filemanager=y
+          CONFIG_PACKAGE_luci-app-diskman=y
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_openssh-sftp-server=y
+          EOF
+          make defconfig
+          # Kconfig 对不认识的配置可能静默丢弃。确认设备、PCIe 网卡驱动和管理界面都已选中。
+          for option in TARGET_rockchip_armv8_DEVICE_friendlyarm_nanopi-r28s \
+              TARGET_ROOTFS_SQUASHFS PACKAGE_kmod-r8169 PACKAGE_luci PACKAGE_luci-i18n-base-zh-cn; do
+            grep -Fxq "CONFIG_$option=y" .config || {
+              echo "::error::make defconfig 后缺少 CONFIG_$option=y"
+              exit 1
+            }
+          done
+          grep -Fxq "CONFIG_TARGET_ROOTFS_PARTSIZE=$ROOTFS_MIB" .config
 
       - name: 下载源码并编译
         run: |
