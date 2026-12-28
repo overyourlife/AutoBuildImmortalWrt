@@ -14,7 +14,7 @@ on:
           - 25.12.2
       profile:
         type: choice
-        description: "软路由型号（R28S 读取 apk-custom-packages.sh，固件在 Artifacts）"
+        description: "软路由型号（R28S 读取 apk-custom-packages.sh，固件在 Releases）"
         options:
           - linkease_easepi-r1
           - 9tripod_x3568-v4
@@ -131,7 +131,8 @@ jobs:
   r28s:
     if: inputs.profile == 'friendlyarm_nanopi-r28s'
     permissions:
-      contents: read
+      contents: write
+      actions: read
     uses: ./.github/workflows/build-rockchip-r28s.yml
     with:
       package_list: apk-custom-packages.sh

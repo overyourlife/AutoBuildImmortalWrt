@@ -1,8 +1,11 @@
-name: Build NanoPi R28S (ImmortalWrt master)
+name: Build NanoPi R28S (ImageBuilder)
 
 on:
   workflow_call:
     inputs:
+      build_mode:
+        type: string
+        default: auto
       package_list:
         type: string
         required: true
@@ -23,8 +26,14 @@ on:
     paths: ['.github/workflows/build-rockchip-r28s.yml']
   workflow_dispatch:
     inputs:
+      build_mode:
+        description: 'auto 复用或补建，fast 仅快速打包，rebuild 更新源码并重建'
+        required: true
+        type: choice
+        default: auto
+        options: [auto, fast, rebuild]
       package_list:
-        description: '插件清单（从 shell 目录读取包名，none 仅编译基础配置）'
+        description: '插件清单（从 shell 目录读取包名，none 仅打包基础配置）'
         required: true
         type: choice
         default: 'apk-custom-packages.sh'
@@ -54,219 +63,121 @@ on:
 
 permissions:
   contents: read
+  actions: read
+
+env:
+  LAN_IP: ${{ inputs.custom_router_ip || '192.168.100.1' }}
+  ROOTFS_MIB: ${{ inputs.rootfs_mib || '1024' }}
+  INCLUDE_DOCKER: ${{ (github.event_name == 'push' || inputs.include_docker) && 'yes' || 'no' }}
+  PLUGIN_LIST: ${{ inputs.package_list || 'apk-custom-packages.sh' }}
+  ENABLE_STORE: ${{ inputs.enable_store && 'yes' || 'no' }}
+  BUILD_MODE: ${{ github.event_name == 'schedule' && 'rebuild' || inputs.build_mode || 'auto' }}
 
 jobs:
-  build:
+  plan:
     if: github.event_name != 'schedule' || vars.R28S_WEEKLY == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
-    defaults:
-      run:
-        shell: bash
-    env:
-      LAN_IP: ${{ inputs.custom_router_ip || '192.168.100.1' }}
-      ROOTFS_MIB: ${{ inputs.rootfs_mib || '1024' }}
-      # 推送构建采用 25.12.x 菜单的默认选项。
-      INCLUDE_DOCKER: ${{ (github.event_name == 'push' || inputs.include_docker) && 'yes' || 'no' }}
-      PLUGIN_LIST: ${{ inputs.package_list || 'apk-custom-packages.sh' }}
-      ENABLE_STORE: ${{ inputs.enable_store && 'yes' || 'no' }}
-      CCACHE_MAXSIZE: 2G
+    timeout-minutes: 10
+    outputs:
+      run: ${{ steps.match.outputs.run }}
+      builder: ${{ steps.match.outputs.builder }}
     steps:
-      # 直接检出上游源码，不挂载旧版 ImageBuilder 的 .config 或通用 99-custom.sh。
-      - name: 获取 ImmortalWrt master
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: immortalwrt/immortalwrt
-          ref: master
           persist-credentials: false
-          fetch-depth: 0
-          filter: blob:none
-
-      - name: 获取本次提交的插件清单和 R28S 脚本
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ github.repository }}
-          ref: ${{ github.sha }}
-          path: .r28s
           sparse-checkout: shell
+      - name: 测试选包、复用和镜像校验规则
+        run: python3 -B shell/test-r28s-imagebuilder.py -v
+      - name: 校验输入及选择与插件匹配的 R28S ImageBuilder
+        id: match
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 shell/r28s-imagebuilder.py plan
+
+  rebuild:
+    needs: plan
+    if: needs.plan.outputs.builder == ''
+    uses: ./.github/workflows/build-r28s-imagebuilder.yml
+    permissions:
+      contents: read
+    with:
+      package_list: ${{ inputs.package_list || 'apk-custom-packages.sh' }}
+
+  package:
+    needs: [plan, rebuild]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.rebuild.result == 'success' || (needs.rebuild.result == 'skipped' && needs.plan.outputs.builder != ''))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      BUILDER_RUN: ${{ needs.plan.outputs.run || github.run_id }}
+      BUILDER_NAME: ${{ needs.plan.outputs.builder || needs.rebuild.outputs.builder }}
+      BUILD_KIND: ${{ needs.plan.outputs.builder && 'fast' || 'rebuild' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
           persist-credentials: false
-
-      - name: 核对设备并设置全新安装的 LAN 地址
+          sparse-checkout: shell
+      - name: 下载选定的 ImageBuilder（不使用其他架构或版本的 APK）
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          grep -Fxq 'TARGET_DEVICES += friendlyarm_nanopi-r28s' target/linux/rockchip/image/armv8.mk || {
-            echo '::error::当前源码缺少 NanoPi R28S 设备定义'
-            exit 1
-          }
-          python3 - <<'PY'
-          import ipaddress, os, pathlib
-          ip = ipaddress.IPv4Address(os.environ["LAN_IP"])
-          nets = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
-          if ip.packed[-1] != 1 or not any(ip in ipaddress.ip_network(n) for n in nets):
-              raise SystemExit("请输入末段为 1 的私有 IPv4 地址")
-          if os.environ["ROOTFS_MIB"] not in ("1024", "2048", "3072", "4096"):
-              raise SystemExit("根分区大小无效")
-          # 只修改初始地址，不覆盖保留升级的配置以及上游的网口和防火墙策略。
-          path = pathlib.Path("package/base-files/files/bin/config_generate")
-          src = path.read_text()
-          old = 'lan) ipad=${ipaddr:-"192.168.1.1"}'
-          if src.count(old) != 1:
-              raise SystemExit("上游默认 LAN 地址逻辑有变化，请检查 config_generate")
-          path.write_text(src.replace(old, old.replace("192.168.1.1", str(ip))))
-          PY
-
-      - name: 为编译腾出磁盘空间
-        if: runner.environment == 'github-hosted'
-        run: |
-          # 只清理 GitHub 临时虚拟机上本次用不到的预装 SDK。
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
-          df -h .
-
-      - name: 安装编译依赖
+          test -n "$BUILDER_NAME"
+          gh run download "$BUILDER_RUN" --repo "$GITHUB_REPOSITORY" --name "$BUILDER_NAME" --dir bundle
+      - name: 安装打包和校验工具
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            autoconf automake autopoint bison build-essential bzip2 clang cmake cpio curl \
-            device-tree-compiler file flex g++-multilib gawk gettext git gperf help2man \
-            intltool jq libelf-dev libglib2.0-dev libgmp-dev libgnutls28-dev libltdl-dev \
-            libmpc-dev libmpfr-dev libncurses-dev libreadline-dev libssl-dev libtool \
-            libyaml-dev lld llvm ninja-build patch pkgconf python3-dev python3-docutils \
-            python3-ply python3-pyelftools python3-setuptools rsync subversion swig \
-            texinfo unzip wget xxd xz-utils zlib1g-dev zstd libclang-dev liblzma-dev \
-            dwarves python3-yaml python3-venv libxml2-dev
-
-      - name: 配置 R28S、双网口驱动和中文 LuCI
-        run: |
-          ./scripts/feeds update -a
-          ./scripts/feeds install -a
-          cat > .config <<EOF
-          CONFIG_DEVEL=y
-          CONFIG_CCACHE=y
-          CONFIG_AUTOREMOVE=y
-          CONFIG_TARGET_rockchip=y
-          CONFIG_TARGET_rockchip_armv8=y
-          CONFIG_TARGET_rockchip_armv8_DEVICE_friendlyarm_nanopi-r28s=y
-          CONFIG_TARGET_ROOTFS_SQUASHFS=y
-          # CONFIG_TARGET_ROOTFS_EXT4FS is not set
-          CONFIG_TARGET_ROOTFS_PARTSIZE=$ROOTFS_MIB
-          CONFIG_PACKAGE_luci=y
-          CONFIG_LUCI_LANG_zh_Hans=y
-          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
-          CONFIG_PACKAGE_luci-theme-argon=y
-          CONFIG_PACKAGE_luci-app-filemanager=y
-          CONFIG_PACKAGE_luci-app-diskman=y
-          CONFIG_PACKAGE_curl=y
-          CONFIG_PACKAGE_openssh-sftp-server=y
-          EOF
-          if [[ "$INCLUDE_DOCKER" == yes ]]; then
-            echo 'CONFIG_PACKAGE_luci-app-dockerman=y' >> .config
-          fi
-          python3 .r28s/shell/r28s-plugins.py configure
-          make defconfig
-          python3 .r28s/shell/r28s-plugins.py check
-          # Kconfig 对不认识的配置可能静默丢弃。确认设备、PCIe 网卡驱动和管理界面都已选中。
-          for option in CCACHE TARGET_rockchip_armv8_DEVICE_friendlyarm_nanopi-r28s \
-              TARGET_ROOTFS_SQUASHFS PACKAGE_kmod-r8169 PACKAGE_luci-i18n-base-zh-cn; do
-            grep -Fxq "CONFIG_$option=y" .config || {
-              echo "::error::make defconfig 后缺少 CONFIG_$option=y"
-              exit 1
-            }
-          done
-          grep -Eq '^CONFIG_PACKAGE_luci(-nginx)?=y$' .config
-          grep -Fxq "CONFIG_TARGET_ROOTFS_PARTSIZE=$ROOTFS_MIB" .config
-          if [[ "$INCLUDE_DOCKER" == yes ]]; then
-            grep -Fxq 'CONFIG_PACKAGE_luci-app-dockerman=y' .config
-            grep -Fxq 'CONFIG_PACKAGE_dockerd=y' .config
-          fi
-
-      - name: 计算上游源码和工具链缓存键
-        id: keys
-        run: |
-          # github.sha 属于工作流仓库。缓存要跟随实际检出的 ImmortalWrt 和 feeds 更新。
-          ./scripts/feeds list -s -f > "$RUNNER_TEMP/r28s-feeds"
-          config=$(grep -v '^CONFIG_TARGET_ROOTFS_PARTSIZE=' .config | sha256sum | cut -d' ' -f1)
-          sources=$({ git rev-parse HEAD; cat "$RUNNER_TEMP/r28s-feeds" .r28s/packages.json; echo "$config"; } | sha256sum | cut -d' ' -f1)
-          tools=$({
-            git ls-tree HEAD Makefile rules.mk config include scripts tools toolchain target/linux/rockchip target/linux/generic
-            printf '%s\n' "$config" "$GITHUB_WORKSPACE" "${ImageVersion:-ubuntu-24.04}"
-            gcc -dumpfullversion
-            python3 --version
-          } | sha256sum | cut -d' ' -f1)
-          echo "sources=$sources" >> "$GITHUB_OUTPUT"
-          echo "tools=$tools" >> "$GITHUB_OUTPUT"
-
-      - name: 恢复源码下载缓存
-        id: downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: dl
-          key: r28s-dl-v1-${{ steps.keys.outputs.sources }}
-          restore-keys: r28s-dl-v1-
-
-      - name: 恢复 ccache 编译缓存
-        id: objects
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .ccache
-          key: r28s-ccache-v1-${{ runner.arch }}-${{ steps.keys.outputs.sources }}
-          restore-keys: r28s-ccache-v1-${{ runner.arch }}-
-
-      - name: 精确匹配主机工具和交叉工具链
-        id: toolchain
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            staging_dir/host
-            staging_dir/toolchain-*
-          key: r28s-tools-v1-${{ runner.arch }}-${{ steps.keys.outputs.tools }}
-
-      - name: 记录缓存状态
-        run: |
-          # 精确命中时还原工具源码的 Git 时间，避免全新检出的时间戳触发无效重编译。
-          if [[ '${{ steps.toolchain.outputs.cache-hit }}' == true ]]; then
-            epoch=$(git log -1 --format=%ct -- tools toolchain)
-            find tools toolchain -type f -exec touch -d "@$epoch" {} +
-          fi
-          {
-            echo '### NanoPi R28S · ImmortalWrt master'
-            echo '| 缓存 | 恢复状态 |'
-            echo '| --- | --- |'
-            echo '| 源码下载 | ${{ steps.downloads.outputs.cache-hit == 'true' && '精确命中' || steps.downloads.outputs.cache-hit == 'false' && '复用旧版' || '未命中' }} |'
-            echo '| ccache | ${{ steps.objects.outputs.cache-hit == 'true' && '精确命中' || steps.objects.outputs.cache-hit == 'false' && '复用旧版' || '未命中' }} |'
-            echo '| 工具链 | ${{ steps.toolchain.outputs.cache-hit == 'true' && '精确命中' || '未命中' }} |'
-            echo
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: 下载源码并编译
-        run: |
-          make -j8 download || make -j1 download V=s
-          make -j"$(nproc)" || make -j1 V=s
-
-      - name: 核验固件内的板型并生成校验文件
-        run: |
-          images=(bin/targets/rockchip/armv8/*-friendlyarm_nanopi-r28s-squashfs-sysupgrade.img.gz)
-          if [[ ${#images[@]} != 1 || ! -s "${images[0]}" ]]; then
-            echo '::error::未找到唯一的 R28S SquashFS 镜像'
-            exit 1
-          fi
-          mkdir -p output
-          staging_dir/host/bin/fwtool -i output/metadata.json "${images[0]}"
-          jq -e '.version.target == "rockchip/armv8" and
-            ((.new_supported_devices // .supported_devices) | index("friendlyarm,nanopi-r28s") != null)' \
-            output/metadata.json
-          cp "${images[0]}" output/
-          python3 .r28s/shell/r28s-plugins.py report
-          ./scripts/diffconfig.sh > output/config.seed
-          cp "$RUNNER_TEMP/r28s-feeds" output/feeds.buildinfo
-          printf 'ImmortalWrt %s\nLAN %s\nRootFS %s MiB\nDocker %s\n' \
-            "$(git rev-parse HEAD)" "$LAN_IP" "$ROOTFS_MIB" "$INCLUDE_DOCKER" > output/build.txt
-          sed 's/^/- /' output/build.txt >> "$GITHUB_STEP_SUMMARY"
-          cd output
-          sha256sum -- *.img.gz > SHA256SUMS
-
+          sudo apt-get install -y --no-install-recommends build-essential gawk gettext file rsync unzip \
+            zstd python3-pyelftools python3-yaml python3-setuptools libncurses-dev libssl-dev \
+            libelf-dev liblzma-dev bison flex swig squashfs-tools xxd
+      - name: 用 R28S 本地 APK 仓库快速打包
+        run: python3 shell/r28s-imagebuilder.py prepare
+      - name: 核验板型、分区、镜像内的 LAN 地址和插件
+        run: python3 shell/r28s-imagebuilder.py verify
       - name: 上传 R28S 固件和构建信息
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ImmortalWrt-NanoPi-R28S-${{ github.run_id }}-${{ github.run_attempt }}
-          path: output/
+          path: ib/output/
           compression-level: 0
           if-no-files-found: error
+
+  release:
+    needs: package
+    if: github.ref == 'refs/heads/master' && needs.package.result == 'success' && !cancelled()
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # 不检出源码或运行打包产物。仅此任务可写 Releases。
+      - name: 将已校验的 R28S 固件发布到独立 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          key="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          tag="R28S-$key"
+          gh run download "$GITHUB_RUN_ID" -n "ImmortalWrt-NanoPi-R28S-$key" -D output
+          cd output
+          images=(*-friendlyarm_nanopi-r28s-squashfs-sysupgrade.img.gz)
+          [[ ${#images[@]} == 1 && -s "${images[0]}" ]]
+          sha256sum -- "${images[0]}" | cmp - SHA256SUMS
+          {
+            echo '### FriendlyARM NanoPi R28S'
+            echo
+            sed 's/$/  /' build.txt
+            echo
+            echo '仅适用于 R28S。全新安装后通过 LAN 口访问，首次登录请设置密码。'
+            echo
+            cat plugins.md
+            echo
+            echo "[构建记录]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+          } > ../notes.md
+          gh release create "$tag" --target "$GITHUB_SHA" --latest=false \
+            --title "ImmortalWrt · NanoPi R28S · $(date -u +%F) · $key" --notes-file ../notes.md \
+            "${images[0]}" SHA256SUMS firmware.manifest plugins.md build.txt metadata.json
+          gh release view "$tag" --json url --jq '.url' >> "$GITHUB_STEP_SUMMARY"
