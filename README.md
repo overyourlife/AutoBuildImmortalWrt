@@ -4,7 +4,7 @@
 **⚠️ 重要声明**
 
 > **本项目为个人独立维护的第三方项目(脚本)，与 ImmortalWrt 官方没有关联。** <br>
-> **项目中使用了 ImmortalWrt 官方 ImageBuilder 工具打包生成固件。<br>
+> **多数机型使用 ImmortalWrt 官方 ImageBuilder，NanoPi R28S 使用本仓库从 ImmortalWrt master 编译的 ImageBuilder。<br>
 > 但用户自行定制产生的任何 bug，均不代表 ImmortalWrt 官方固件的 bug**<br>
 > **为了不给 ImmortalWrt 上游维护者增加额外负担和麻烦，所有相关问题请勿在 ImmortalWrt 群内反馈**。  <br>
 > **建议各位在本项目 [Discussions](https://github.com/wukongdaily/ImmortalWrt-ImageBuilder/discussions) 中提问或讨论**
@@ -21,7 +21,7 @@
 > 1、支持自定义固件大小 默认1GB 不建议设置过大 推荐1G-2G 更大需求可通过自定义插件里的扩容插件自行扩容<br>
 > 2、支持可选预安装docker（可选）支持在UI上勾选是否集成商店 （24.10.6以下）<br>
 > 3、支持按需增加[第三方软件](https://github.com/wukongdaily/store/blob/master/README.md)  如何集成 https://github.com/wukongdaily/AutoBuildImmortalWrt/discussions/209 <br>
-> 4、点击这里查看👉🏻[全部支持的机型列表](https://github.com/wukongdaily/AutoBuildImmortalWrt/blob/master/SUPPORT.md) 👈🏻<br>
+> 4、点击这里查看👉🏻[全部支持的机型列表](SUPPORT.md) 👈🏻<br>
 > 5、在UI上 新增luci版本的可选项，默认最新版25.12.x https://github.com/wukongdaily/AutoBuildImmortalWrt/discussions/426<br>
 > 6、支持设置管理地址的ip 比如192.168.100.1 这里强调 这项功能仅针对多网口机型 单网口的逻辑还是自动获取ip模式（dhcp）无固定ip<br>
 > 7、对于[插件追新的用户 建议前往run项目 下载run后 ](https://github.com/wukongdaily/RunFilesBuilder/discussions/41)用命令sh xx.run 覆盖安装 <br>
@@ -30,6 +30,8 @@
 ## [基本用法步骤](https://github.com/wukongdaily/AutoBuildImmortalWrt/wiki) 👈🏻
 1、fork本项目<br>
 2、在fork后的项目中 点击【action】 找到需要的工作流后 run-workflow<br>
+
+**友善 NanoPi R28S** 和 R2S 共用 Rockchip 菜单。打开 [Build 25.12.x Rockchip](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-rockchip-25.12.x.yml) 或 [Build 24.10.x Rockchip](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-rockchip-immortalWrt-24.10.x.yml)，点 **Run workflow**，在第一项「软路由型号」选择 `friendlyarm_nanopi-r28s`。R28S 固定使用 ImmortalWrt `master`，请留空宽带账号和密码。打包成功后到 [Releases](https://github.com/overyourlife/AutoBuildImmortalWrt/releases) 下载对应固件。[查看插件清单与缓存说明](SUPPORT.md#nanopi-r28s)
 
 ## 虚拟机建议用哪条工作流？下图↓
 <img width="30%" height="30%" alt="image" src="https://github.com/user-attachments/assets/743027e0-584a-4842-bfb3-0dff22de9101" /> <br>
@@ -81,7 +83,7 @@ https://www.youtube.com/watch?v=7i6BQeitUtE
 ## 该固件默认属性？(必读)
 - 该固件刷入【单网口设备】默认采用DHCP模式,自动获得ip。类似NAS的做法
 - 该固件刷入【多网口设备】默认WAN口采用DHCP模式，LAN 口ip为  `192.168.100.1` <br>其中eth0为WAN 其余网口均为LAN
-- 若用户在工作流中勾选了拨号信息 则WAN口模式为pppoe拨号模式。
+- 支持预设 PPPoE 的机型可将 WAN 口设为拨号模式。预填的宽带账号和密码会随固件公开，建议刷机后设置。R28S 不读取拨号参数。
 - 建议拨号用户使用之前重启一次光猫。
 - 综合上述特点，【单网口设备】应该先接路由器，先在上级路由器查看一下它的ip 再访问。
 - 上述特点 你都可以通过 `99-custom.sh` 配置和调整

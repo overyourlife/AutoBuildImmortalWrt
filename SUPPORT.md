@@ -62,15 +62,38 @@
 | Rockchip瑞芯微    | xunlong_orangepi-r1-plus         | OrangePi          | RK3328        | 24.10.x    |
 | Rockchip瑞芯微    | xunlong_orangepi-r1-plus-lts     | OrangePi          | RK3328        | 24.10.x    |
 
-**友善 NanoPi R28S** 可在 [25.12.x Rockchip](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-rockchip-25.12.x.yml) 或 [24.10.x Rockchip](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-rockchip-immortalWrt-24.10.x.yml) 的「软路由型号」中选择 `friendlyarm_nanopi-r28s`。两个入口都调用 [R28S ImageBuilder 工作流](.github/workflows/build-rockchip-r28s.yml)，均使用 ImmortalWrt `master` 的 R28S 板型。菜单中的 24.10 或 25.12 决定读取哪份清单，不改变固件版本。
+#### NanoPi R28S
 
-- 在 25.12.x 入口改 [apk-custom-packages.sh](shell/apk-custom-packages.sh)，24.10.x 入口改 [custom-packages.sh](shell/custom-packages.sh)。每次读取一份。保留 `CUSTOM_PACKAGES="$CUSTOM_PACKAGES luci-i18n-ttyd-zh-cn"` 这样的行可选择软件包，加 `#` 注释可取消该行。手动运行会读取所选提交，基础配置及依赖也可能引入同一包。
-- 两个型号菜单默认使用 `auto`。修改 LAN、分区大小、Docker、iStore 或删减已有包时，匹配成功就跳过源码编译。增加本地包库没有的软件包、没有匹配的构建器或构建器已过期时，会从源码重建。即使更新了上游，快速打包也沿用构建器内的内核和包版本。
-- [R28S 独立入口](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-rockchip-r28s.yml) 还能选 `fast`（缺包时停止）、`rebuild`（从最新源码重建并打包），以及插件清单 `none`。更新此工作流文件默认触发 APK 清单和 Docker 构建。只有设置仓库变量 `R28S_WEEKLY=true` 才会每周日北京时间 03:23 重建并发布。
-- [单独编译 ImageBuilder](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-r28s-imagebuilder.yml) 只生成构建工具和本地 APK 库，保存在 Actions Artifacts 中，最长 90 天。预编译 Docker 和 iStore 供后续选择，打包时按开关及清单安装。更新第三方配方或希望升级内核时建议选 `rebuild`。
-- [选包规则](shell/r28s-plugins.py) 按包名解析，使用源码和已接入的第三方项目。缺少对应配方时会提示。Run 和 QuickFile 同时启用时保留 Run，要用 QuickFile 请注释 `luci-app-run`。QuickStart 需启用 iStore。PassWall 的可选 Shadowsocks Rust 客户端及服务端因上游下载失败默认关闭，需要时请显式添加 `shadowsocks-rust-sslocal` 或 `shadowsocks-rust-ssserver` 并重建。
-- 仅适用于 NanoPi R28S。全新安装默认 LAN 为 `192.168.100.1`，可自定义末段为 1 的私有 IPv4 地址。请留空宽带账号密码，刷机后再设置 PPPoE。保留上游网口和防火墙策略。
-- 通过板型、分区、管理地址和软件包校验后，`master` 自动发布到 [Releases](https://github.com/overyourlife/AutoBuildImmortalWrt/releases)，每次使用独立的 `R28S-运行编号-尝试次数` 标签。请按 R28S 标签查找，不覆盖其他机型的 `Autobuild`。下载 `.img.gz` 和 `SHA256SUMS`，用 `sha256sum -c SHA256SUMS` 检查。另有 `plugins.md`、`firmware.manifest` 和 `build.txt`。Actions 也保留打包结果，其中的 `catalog.json` 和 `config.seed` 描述预编译包库，实际安装以 `firmware.manifest` 为准。
+1. 在下表任选一个 Rockchip 工作流，点 **Run workflow**，在「软路由型号」选择 `friendlyarm_nanopi-r28s`。R28S 始终使用 ImmortalWrt `master`，无需调整版本。
+2. 确认 LAN 地址和根分区，按需勾选 iStore、Docker。LAN 默认 `192.168.100.1`，可改为末段为 1 的私有 IPv4 地址。R28S 不使用 PPPoE 选项，请留空宽带账号和密码，刷机后再设置。
+3. 在 `master` 上运行，通过板型、分区、管理地址及软件包校验后，从 [Releases](https://github.com/overyourlife/AutoBuildImmortalWrt/releases) 找到 `R28S-运行编号-尝试次数`。下载 `.img.gz` 和 `SHA256SUMS`，可用 `sha256sum -c SHA256SUMS` 验证文件。查看 `plugins.md` 了解选包结果，完整安装列表见 `firmware.manifest`。
+
+| Rockchip 菜单 | 使用的插件清单 | 默认勾选 |
+| --- | --- | --- |
+| [Build 25.12.x Rockchip](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-rockchip-25.12.x.yml) | [apk-custom-packages.sh](shell/apk-custom-packages.sh) | Docker |
+| [Build 24.10.x Rockchip](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-rockchip-immortalWrt-24.10.x.yml) | [custom-packages.sh](shell/custom-packages.sh) | iStore、Docker |
+
+**选包和缓存**
+
+- 每次只读对应清单。用 `CUSTOM_PACKAGES="$CUSTOM_PACKAGES luci-i18n-ttyd-zh-cn"` 这样的行添加软件包，加 `#` 注释整行可取消选择。其他软件包的依赖仍可能带入该包。
+- QuickStart 需要 iStore。Run 和 QuickFile 冲突时优先保留 Run，想用 QuickFile 请注释 `luci-app-run`。PassWall 的可选 Shadowsocks Rust 客户端及服务端因上游下载失败默认关闭。需要时请显式添加 `shadowsocks-rust-sslocal` 或 `shadowsocks-rust-ssserver` 并重建。
+- 菜单自动选择匹配的 ImageBuilder，复用时沿用其中的内核和包版本。首次运行、包库过期或新增包不在库中时会从源码重建。缺少配方的包会在报告中标明。ImageBuilder 和索引保存在 Actions Artifacts，最长 90 天。删除对应运行也会清除这些文件。
+- 标为「内部调用」的流程仅供 Rockchip 菜单使用。更新工作流文件不会自行发布固件。
+
+<details>
+<summary>可选的仓库变量和自动化调用</summary>
+
+通常无需设置变量。在 Settings → Secrets and variables → Actions → Variables 中修改的变量持续生效，用完请恢复默认值。
+
+| 仓库变量 | 用途 |
+| --- | --- |
+| `R28S_BUILD_MODE` | 手动运行默认 `auto`。设为 `fast` 时没有匹配的包库就停止，`rebuild` 则从最新源码重建并打包。 |
+| `R28S_BASE_ONLY` | 设为 `true` 可跳过自定义清单，仍按开关安装 iStore 和 Docker。 |
+| `R28S_WEEKLY` | 设为 `true` 后由 25.12.x 工作流在每周日北京时间 03:23 定时重建发布，默认使用 APK 清单、1 GiB 根分区，关闭 Docker 和 iStore。 |
+
+通过 API 调用 Rockchip 菜单时，`enable_store`、`include_docker`、`enable_pppoe` 均使用布尔值 `true` 或 `false`。其他机型可预设 PPPoE，但拨号信息会写入公开固件，建议刷机后再配置。
+
+</details>
 
 > ### 树莓派1-5 工作流
 | 📦 开发板分类     | 型号               | 厂商        | 处理器型号        | luci版本   |
