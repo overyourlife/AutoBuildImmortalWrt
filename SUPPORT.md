@@ -73,6 +73,22 @@
 | [Build 25.12.x Rockchip](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-rockchip-25.12.x.yml) | [apk-custom-packages.sh](shell/apk-custom-packages.sh) | Docker |
 | [Build 24.10.x Rockchip](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-rockchip-immortalWrt-24.10.x.yml) | [custom-packages.sh](shell/custom-packages.sh) | iStore、Docker |
 
+**板载 Wi-Fi 6**
+
+选择发布说明中标有 `AIC8800D80 SDIO` 的 R28S 固件。此前的 `R28S-52276740198-1` 缺少无线驱动。两个 Rockchip 入口都将 `kmod-aic8800-sdio`、`aic8800-sdio-firmware` 和 `wpad-openssl` 作为基础包，首次会自动重建缺少这些包的 ImageBuilder。不用修改插件清单，也无需安装 USB 版驱动。
+
+刷入后先通过网线登录 LuCI，进入「网络 → 无线」，设置所在地区、网络名称和加密密码，再启用无线。打包检查的是镜像文件，实际收发仍需在设备上验证。如果看不到无线设备，可以在 R28S 上通过 SSH 运行以下只读命令。
+
+```sh
+ls /sys/bus/sdio/devices/
+lsmod | grep -E 'aic8800|cfg80211'
+iw phy | grep Wiphy
+iw dev
+dmesg | grep -Ei 'aic8800|aicbsp|sdio|firmware' | tail -n 50
+```
+
+如果 `iw phy` 识别到无线设备但 LuCI 未列出，可先备份当前配置，再运行 `wifi config` 生成缺少的无线配置并刷新 LuCI。若没有任何无线设备，先检查 SDIO 枚举、模块加载和驱动日志。
+
 **选包和缓存**
 
 - 每次只读对应清单。用 `CUSTOM_PACKAGES="$CUSTOM_PACKAGES luci-i18n-ttyd-zh-cn"` 这样的行添加软件包，加 `#` 注释整行可取消选择。其他软件包的依赖仍可能带入该包。
