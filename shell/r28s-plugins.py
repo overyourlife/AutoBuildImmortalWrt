@@ -16,6 +16,13 @@ HERE = Path(__file__).resolve().parent
 STATE = Path(".r28s/packages.json")
 EXTRA = Path("package/r28s")
 
+# The R28S has an AIC8800D80 on SDIO. Its stock Rockchip device profile
+# enables the SDIO bus but only selects the wired Ethernet driver.
+WIFI_PACKAGES = frozenset({
+    "kmod-aic8800-sdio", "aic8800-sdio-firmware", "kmod-cfg80211",
+    "wireless-regdb", "wifi-scripts", "wpad-openssl", "iw", "iwinfo",
+})
+
 # Only copy the relevant package directories from pinned upstream projects.
 # Never execute the package list, a .run installer or a prebuilt kernel module.
 SOURCES = {
@@ -176,8 +183,10 @@ def configure():
 
     seed = Path(".config").read_text().splitlines()
     protected = {"luci", "luci-i18n-base-zh-cn", "kmod-r8169", "luci-app-dockerman"}
-    disable = (excluded & available) - protected
-    enable = (needed & available) - excluded
+    disable = (excluded & available) - protected - WIFI_PACKAGES
+    enable = ((needed & available) - excluded) | WIFI_PACKAGES
+    # The board routes Bluetooth over UART, not over the Wi-Fi SDIO link.
+    seed.append("# CONFIG_AIC8800_SDIO_BT_SUPPORT is not set")
     if "luci-app-quickfile" in enable:
         # QuickFile needs Nginx instead of the normal uHTTPd collection.
         disable.add("luci")
@@ -208,6 +217,9 @@ def report(final=False):
         installed = set(re.findall(r"^CONFIG_PACKAGE_(\S+)=y$", Path(".config").read_text(), re.M))
     if not installed:
         raise RuntimeError("软件包清单为空，无法核验")
+    if not WIFI_PACKAGES <= installed:
+        raise RuntimeError("R28S 板载 Wi-Fi 缺包 " + ", ".join(sorted(WIFI_PACKAGES - installed)))
+    print("R28S Wi-Fi · AIC8800D80 SDIO ·", " ".join(sorted(WIFI_PACKAGES)))
 
     if not final and data["request"].get("luci-app-store"):
         chain = ["xz-utils", "xz", "tar", "luci-compat", "luci-app-store", "quickstart", "luci-app-quickstart"]

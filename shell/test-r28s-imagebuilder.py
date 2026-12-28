@@ -12,6 +12,13 @@ spec = importlib.util.spec_from_file_location("ib", Path(__file__).with_name("r2
 ib = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ib)
 
+WIFI_FILES = [
+    "squashfs-root/lib/modules/6.18.68/aic8800_bsp.ko",
+    "squashfs-root/lib/modules/6.18.68/aic8800_fdrv.ko.zst",
+    "squashfs-root/lib/firmware/aic8800/sdio/fmacfw_8800d80_u02.bin",
+    "squashfs-root/usr/sbin/wpad",
+]
+
 
 class TestImageBuilder(unittest.TestCase):
     def setUp(self):
@@ -38,6 +45,59 @@ class TestImageBuilder(unittest.TestCase):
         self.assertIn("-bash", state["packages"])
         self.assertIn("luci-app-ttyd", state["packages"])
         self.assertFalse({"docker", "dockerd", "luci-app-store", "luci-i18n-dockerman-zh-cn"} & set(state["packages"]))
+
+    def test_wifi_required_even_without_custom_packages(self):
+        wifi = {"kmod-aic8800-sdio", "aic8800-sdio-firmware", "kmod-cfg80211",
+                "wifi-scripts", "wireless-regdb", "wpad-openssl", "iw", "iwinfo"}
+        missing, state = ib.resolve(self.catalog)
+        self.assertFalse(missing)
+        self.assertTrue(wifi <= set(state["packages"]))
+        for pkg in wifi:
+            old = dict(self.catalog, packages=set(self.catalog["packages"]) - {pkg})
+            self.assertEqual({pkg}, ib.resolve(old)[0])
+        old = dict(self.catalog, packages=set(self.catalog["packages"]) - wifi)
+        with patch.object(ib, "candidates", return_value=[("17", "R28S-IB-v1-1", old)]), \
+             tempfile.TemporaryDirectory() as folder:
+            dest = Path(folder) / "outputs"
+            os.environ["GITHUB_OUTPUT"] = str(dest)
+            ib.plan()
+            self.assertFalse(dest.exists())
+            os.environ["BUILD_MODE"] = "fast"
+            with self.assertRaises(SystemExit):
+                ib.plan()
+
+    def test_wifi_source_config_and_manifest(self):
+        wifi = ib.plugins["WIFI_PACKAGES"]
+        cwd = Path.cwd()
+        with tempfile.TemporaryDirectory() as folder:
+            try:
+                os.chdir(folder)
+                Path("tmp").mkdir()
+                Path(".r28s").mkdir()
+                Path(".config").write_text("CONFIG_PACKAGE_luci=y\n")
+                Path("tmp/.config-package.in").write_text(
+                    "".join(f"config PACKAGE_{p}\n" for p in sorted(wifi | {"luci"})))
+                with patch.object(ib.subprocess, "run"):
+                    ib.plugins["configure"]()
+                cfg = Path(".config").read_text()
+                for pkg in wifi:
+                    self.assertIn(f"CONFIG_PACKAGE_{pkg}=y", cfg.splitlines())
+                self.assertIn("# CONFIG_AIC8800_SDIO_BT_SUPPORT is not set", cfg)
+                ib.TARGET.mkdir(parents=True)
+                Path("output").mkdir()
+                (ib.TARGET / "test.manifest").write_text("kmod-r8169 - 1\n")
+                with self.assertRaisesRegex(RuntimeError, "kmod-aic8800-sdio"):
+                    ib.plugins["report"](final=True)
+            finally:
+                os.chdir(cwd)
+
+    def test_wifi_files(self):
+        ib.verify_wifi_files("\n".join(WIFI_FILES))
+        for path in WIFI_FILES:
+            with self.subTest(path=path), self.assertRaises(RuntimeError):
+                ib.verify_wifi_files("\n".join(f for f in WIFI_FILES if f != path))
+        with self.assertRaises(RuntimeError):
+            ib.verify_wifi_files("\n".join(WIFI_FILES).replace("/sdio/", "/usb/"))
 
     def test_options(self):
         os.environ.update(INCLUDE_DOCKER="yes", ENABLE_STORE="yes")
@@ -98,7 +158,7 @@ class TestImageBuilder(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             image = Path(folder) / "fixture.img.gz"
             image.write_bytes(gzip.compress(mbr + header + b"data"))
-            with patch.object(ib.subprocess, "check_output", return_value=b"LAN"), \
+            with patch.object(ib.subprocess, "check_output", side_effect=[b"LAN", "\n".join(WIFI_FILES)]), \
                  patch.object(Path, "read_bytes", return_value=b"LAN"):
                 ib.verify_disk(image)
             with patch.object(ib.subprocess, "check_output", return_value=b"wrong"), \

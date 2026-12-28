@@ -17,7 +17,7 @@ import tempfile
 plugins = runpy.run_path(str(Path(__file__).with_name("r28s-plugins.py")))
 BOARD = "friendlyarm_nanopi-r28s"
 BASE = {"luci-i18n-base-zh-cn", "luci-theme-argon", "luci-app-diskman",
-        "luci-app-filemanager", "curl", "openssh-sftp-server", "kmod-r8169"}
+        "luci-app-filemanager", "curl", "openssh-sftp-server", "kmod-r8169"} | plugins["WIFI_PACKAGES"]
 WORKFLOWS = {
     ".github/workflows/build-r28s-imagebuilder.yml",
     ".github/workflows/build-rockchip-r28s.yml",
@@ -177,6 +177,18 @@ def prepare():
                            "ROOTFS_PARTSIZE=" + os.environ["ROOTFS_MIB"]], check=True)
 
 
+def verify_wifi_files(listing):
+    """Check the actual root filesystem, including firmware for the D80 variant."""
+    paths = {line.removeprefix("squashfs-root/").lstrip("/") for line in listing.splitlines()}
+    for module in ("aic8800_bsp", "aic8800_fdrv"):
+        if not any(re.fullmatch(r"lib/modules/.+/" + module + r"\.ko(?:\.(?:xz|gz|zst))?", p)
+                   for p in paths):
+            raise RuntimeError("镜像缺少无线模块 " + module)
+    for path in ("lib/firmware/aic8800/sdio/fmacfw_8800d80_u02.bin", "usr/sbin/wpad"):
+        if path not in paths:
+            raise RuntimeError("镜像缺少无线文件 " + path)
+
+
 def verify_disk(image):
     # RK3528 Rockchip images use ptgen with a DOS partition table and two partitions.
     with gzip.open(image, "rb") as f:
@@ -195,6 +207,7 @@ def verify_disk(image):
             actual = subprocess.check_output(["unsquashfs", "-cat", fs, "bin/config_generate"])
             if actual != Path("overlay/bin/config_generate").read_bytes():
                 raise RuntimeError("镜像内的管理地址与请求不一致")
+            verify_wifi_files(subprocess.check_output(["unsquashfs", "-ls", fs], text=True))
 
 
 def verify():
@@ -223,6 +236,7 @@ def verify():
     info = (f"NanoPi R28S · ImmortalWrt master · {catalog['revision']}\n"
             f"ImageBuilder #{catalog['run']} · {os.environ['BUILD_KIND']}\n"
             f"LAN {os.environ['LAN_IP']} · RootFS {os.environ['ROOTFS_MIB']} MiB\n"
+            "Wi-Fi 6 · AIC8800D80 SDIO · 已核验驱动和芯片固件，请在 LuCI 中配置无线网络\n"
             f"Docker {'yes' if 'dockerd' in installed else 'no'} · "
             f"iStore {'yes' if 'luci-app-store' in installed else 'no'}\n")
     (out / "build.txt").write_text(info)
