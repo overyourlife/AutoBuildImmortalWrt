@@ -1,4 +1,4 @@
-name: Build NanoPi R28S (ImageBuilder)
+name: Rockchip · R28S 打包（内部调用）
 
 on:
   workflow_call:
@@ -21,45 +21,6 @@ on:
       include_docker:
         type: boolean
         default: false
-  push:
-    branches: [master]
-    paths: ['.github/workflows/build-rockchip-r28s.yml']
-  workflow_dispatch:
-    inputs:
-      build_mode:
-        description: 'auto 复用或补建，fast 仅快速打包，rebuild 更新源码并重建'
-        required: true
-        type: choice
-        default: auto
-        options: [auto, fast, rebuild]
-      package_list:
-        description: '插件清单（从 shell 目录读取包名，none 仅打包基础配置）'
-        required: true
-        type: choice
-        default: 'apk-custom-packages.sh'
-        options: ['apk-custom-packages.sh', 'custom-packages.sh', 'none']
-      enable_store:
-        description: '集成 iStore 商店（QuickStart 需要勾选此项）'
-        type: boolean
-        default: false
-      custom_router_ip:
-        description: 'LAN 管理地址（私有 IPv4，末段为 1）'
-        required: true
-        type: string
-        default: '192.168.100.1'
-      rootfs_mib:
-        description: '根分区大小（MiB）'
-        required: true
-        type: choice
-        default: '1024'
-        options: ['1024', '2048', '3072', '4096']
-      include_docker:
-        description: '集成 Docker 和 LuCI Dockerman'
-        type: boolean
-        default: false
-  schedule:
-    # 在仓库 Actions Variables 中设置 R28S_WEEKLY=true 后，每周日北京时间 03:23 编译。
-    - cron: '23 19 * * 6'
 
 permissions:
   contents: read
@@ -68,14 +29,13 @@ permissions:
 env:
   LAN_IP: ${{ inputs.custom_router_ip || '192.168.100.1' }}
   ROOTFS_MIB: ${{ inputs.rootfs_mib || '1024' }}
-  INCLUDE_DOCKER: ${{ (github.event_name == 'push' || inputs.include_docker) && 'yes' || 'no' }}
-  PLUGIN_LIST: ${{ inputs.package_list || 'apk-custom-packages.sh' }}
+  INCLUDE_DOCKER: ${{ inputs.include_docker && 'yes' || 'no' }}
+  PLUGIN_LIST: ${{ inputs.package_list }}
   ENABLE_STORE: ${{ inputs.enable_store && 'yes' || 'no' }}
-  BUILD_MODE: ${{ github.event_name == 'schedule' && 'rebuild' || inputs.build_mode || 'auto' }}
+  BUILD_MODE: ${{ inputs.build_mode }}
 
 jobs:
   plan:
-    if: github.event_name != 'schedule' || vars.R28S_WEEKLY == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -101,7 +61,7 @@ jobs:
     permissions:
       contents: read
     with:
-      package_list: ${{ inputs.package_list || 'apk-custom-packages.sh' }}
+      package_list: ${{ inputs.package_list }}
 
   package:
     needs: [plan, rebuild]

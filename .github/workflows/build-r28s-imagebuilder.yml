@@ -1,14 +1,6 @@
-name: Build NanoPi R28S ImageBuilder
+name: Rockchip · R28S 编译工具（内部调用）
 
 on:
-  workflow_dispatch:
-    inputs:
-      package_list:
-        description: '预编译的软件包清单（仅更新 ImageBuilder，不发布固件）'
-        type: choice
-        required: true
-        default: 'apk-custom-packages.sh'
-        options: ['apk-custom-packages.sh', 'custom-packages.sh', 'none']
   workflow_call:
     inputs:
       package_list:
