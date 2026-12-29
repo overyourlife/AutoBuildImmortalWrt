@@ -151,8 +151,30 @@ def selection():
     return filename, request, selected, excluded, skipped, needed
 
 
+def prepare_sdio_driver(kernel=Path("package/kernel")):
+    # The cfg80211 API change is a mac80211 backport, independent of uname -r.
+    cip = kernel / "mac80211/patches/subsys/606-wifi-cfg80211-add-Control-Integrity-Protocol-CIP-API.patch"
+    driver = kernel / "aic8800"
+    if not cip.is_file():
+        return
+    revision = "89f865b80f5f2ba6c0711c560e1d0191e87a1bf0"
+    if f"PKG_SOURCE_VERSION:={revision}" not in (driver / "Makefile").read_text().splitlines():
+        return
+    patches = driver / "patches"
+    source = "src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c"
+    for patch in patches.glob("*.patch"):
+        # Let an upstream SDIO fix take precedence over this compatibility patch.
+        section = patch.read_text(errors="replace").partition("+++ b/" + source + "\n")[2]
+        if "enum nl80211_key_type" in section.partition("\n--- a/")[0]:
+            return
+    name = "090-r28s-aic8800-sdio-cfg80211.patch"
+    shutil.copyfile(HERE / name, patches / name)
+    print("R28S: AIC8800 SDIO 适配 cfg80211 key_type 回移补丁", flush=True)
+
+
 def configure():
     filename, request, selected, excluded, skipped, needed = selection()
+    prepare_sdio_driver()
     pins = {}
     for trigger, (repo, revision, folders) in SOURCES.items():
         if trigger not in needed:

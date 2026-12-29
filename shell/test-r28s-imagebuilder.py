@@ -66,6 +66,34 @@ class TestImageBuilder(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 ib.plan()
 
+    def test_sdio_backport_only_for_affected_driver(self):
+        with tempfile.TemporaryDirectory() as folder:
+            kernel = Path(folder)
+            prepare = ib.plugins["prepare_sdio_driver"]
+            driver = kernel / "aic8800"
+            patches = driver / "patches"
+            patches.mkdir(parents=True)
+            local = patches / "090-r28s-aic8800-sdio-cfg80211.patch"
+            recipe = driver / "Makefile"
+            recipe.write_text("PKG_SOURCE_VERSION:=89f865b80f5f2ba6c0711c560e1d0191e87a1bf0\n")
+            prepare(kernel)
+            self.assertFalse(local.exists())
+            subsys = kernel / "mac80211/patches/subsys"
+            subsys.mkdir(parents=True)
+            (subsys / "606-wifi-cfg80211-add-Control-Integrity-Protocol-CIP-API.patch").touch()
+            prepare(kernel)
+            change = local.read_text()
+            self.assertEqual(change.count("enum nl80211_key_type type"), 3)
+            self.assertIn("type == NL80211_KEYTYPE_PAIRWISE", change)
+            self.assertIn("sme->key_idx, NL80211_KEYTYPE_GROUP", change)
+            local.rename(patches / "085-upstream.patch")
+            prepare(kernel)
+            self.assertFalse(local.exists())
+            recipe.write_text("PKG_SOURCE_VERSION:=newer\n")
+            (patches / "085-upstream.patch").unlink()
+            prepare(kernel)
+            self.assertFalse(local.exists())
+
     def test_wifi_source_config_and_manifest(self):
         wifi = ib.plugins["WIFI_PACKAGES"]
         cwd = Path.cwd()

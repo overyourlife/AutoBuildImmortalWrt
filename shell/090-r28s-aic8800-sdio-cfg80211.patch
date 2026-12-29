@@ -1,0 +1,41 @@
+Adapt the SDIO callbacks to ImmortalWrt's mac80211 CIP backport (606).
+Only NL80211_KEYTYPE_PAIRWISE sets the firmware's pairwise flag.
+The shared-key connect path still installs a group key.
+
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
+@@ -2298,4 +2298,4 @@ rwnx_cfg80211_add_key
+ 																	 int link_id,
+ #endif
+-									 u8 key_index, bool pairwise, const u8 *mac_addr,
++									 u8 key_index, enum nl80211_key_type type, const u8 *mac_addr,
+ 									 struct key_params *params)
+@@ -2387,5 +2387,6 @@ rwnx_cfg80211_add_key
+ 	key_flag = false;
+ 	error = rwnx_send_key_add(rwnx_hw, vif->vif_index,
+-				(sta ? sta->sta_idx : 0xFF), pairwise,
++				(sta ? sta->sta_idx : 0xFF),
++				type == NL80211_KEYTYPE_PAIRWISE,
+ 				(u8 *)params->key, params->key_len,
+ 				key_index, cipher, &key_add_cfm);
+@@ -2421,5 +2422,5 @@ rwnx_cfg80211_get_key
+                                                                  int link_id,
+ #endif
+-								 u8 key_index, bool pairwise, const u8 *mac_addr,
++								 u8 key_index, enum nl80211_key_type type, const u8 *mac_addr,
+ 								 void *cookie,
+ 								 void (*callback)(void *cookie, struct key_params*))
+@@ -2444,5 +2445,5 @@ rwnx_cfg80211_del_key
+                                                                  int link_id,
+ #endif
+-								 u8 key_index, bool pairwise, const u8 *mac_addr)
++								 u8 key_index, enum nl80211_key_type type, const u8 *mac_addr)
+ {
+ 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
+@@ -2597,5 +2598,5 @@ rwnx_cfg80211_connect
+                                 0,
+ #endif
+-				sme->key_idx, false, NULL, &key_params);
++				sme->key_idx, NL80211_KEYTYPE_GROUP, NULL, &key_params);
+ 	}
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 17, 0) || defined(CONFIG_WPA3_FOR_OLD_KERNEL)
