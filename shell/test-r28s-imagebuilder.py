@@ -46,6 +46,56 @@ class TestImageBuilder(unittest.TestCase):
         self.assertIn("luci-app-ttyd", state["packages"])
         self.assertFalse({"docker", "dockerd", "luci-app-store", "luci-i18n-dockerman-zh-cn"} & set(state["packages"]))
 
+    def test_both_menus_merge_independent_lists_and_deduplicate(self):
+        helper = ib.plugins["selection"].__globals__
+        apk, other = ib.plugins["LISTS"]
+        with tempfile.TemporaryDirectory() as folder, patch.dict(helper, HERE=Path(folder)):
+            (Path(folder) / apk).write_text(
+                'CUSTOM_PACKAGES="$CUSTOM_PACKAGES bash luci-app-run luci-app-run -foo"\n'
+                '#CUSTOM_PACKAGES="$CUSTOM_PACKAGES luci-app-ttyd"\n')
+            (Path(folder) / other).write_text(
+                'CUSTOM_PACKAGES="luci-app-run luci-app-ttyd -bash foo"\n'
+                '#CUSTOM_PACKAGES="$CUSTOM_PACKAGES quickfile"\n')
+            results = []
+            for menu in (apk, other):
+                os.environ["PLUGIN_LIST"] = menu
+                missing, state = ib.resolve(self.catalog)
+                self.assertFalse(missing)
+                self.assertEqual(state["request"], {"bash": False, "foo": False,
+                                                   "luci-app-run": True, "luci-app-ttyd": True})
+                self.assertIn(apk, state["list"])
+                self.assertIn(other, state["list"])
+                self.assertEqual(state["packages"].count("luci-app-run"), 1)
+                self.assertIn("luci-app-ttyd", state["packages"])
+                self.assertIn("-bash", state["packages"])
+                self.assertIn("-foo", state["packages"])
+                results.append(state)
+            self.assertEqual(*results)
+            (Path(folder) / apk).write_text('# commented out\n')
+            (Path(folder) / other).write_text('# commented out\n')
+            self.assertNotIn("luci-app-run", ib.resolve(self.catalog)[1]["packages"])
+            (Path(folder) / other).write_text('CUSTOM_PACKAGES="$(touch file)"\n')
+            with self.assertRaisesRegex(ValueError, "custom-packages.sh"):
+                ib.validate()
+            os.environ["PLUGIN_LIST"] = "none"
+            self.assertEqual(ib.resolve(self.catalog)[1]["request"], {})
+
+    def test_app_and_core_required_for_both_menus(self):
+        for name in ("adguardhome", "dufs", "easytier", "vlmcsd"):
+            app, lang = "luci-app-" + name, "luci-i18n-" + name + "-zh-cn"
+            self.catalog["packages"].append(lang)
+            missing, _ = self.request(**{lang: True})
+            self.assertEqual(missing, {app, name})
+            self.catalog["packages"].extend([app, name])
+            missing, state = self.request(**{lang: True, app: True})
+            self.assertFalse(missing)
+            for pkg in (lang, app, name):
+                self.assertEqual(state["packages"].count(pkg), 1)
+            missing, state = self.request(**{lang: True, app: True, name: False})
+            self.assertFalse(missing)
+            self.assertIn(app, state["skipped"])
+            self.assertNotIn(lang, state["packages"])
+
     def test_wifi_required_even_without_custom_packages(self):
         wifi = {"kmod-aic8800-sdio", "aic8800-sdio-firmware", "kmod-cfg80211",
                 "wifi-scripts", "wireless-regdb", "wpad-openssl", "iw", "iwinfo"}

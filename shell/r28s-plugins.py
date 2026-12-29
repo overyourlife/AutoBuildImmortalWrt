@@ -12,6 +12,7 @@ import tempfile
 
 
 LISTS = ("apk-custom-packages.sh", "custom-packages.sh")
+APP_CORES = {"luci-app-" + name: name for name in ("adguardhome", "dufs", "easytier", "vlmcsd")}
 HERE = Path(__file__).resolve().parent
 STATE = Path(".r28s/packages.json")
 EXTRA = Path("package/r28s")
@@ -68,6 +69,25 @@ def read_list(text):
     return wanted
 
 
+def merged_request(entry):
+    """Both Rockchip menus build the same R28S target with the same APK sources."""
+    if entry == "none":
+        return entry, {}
+    if entry not in LISTS:
+        raise ValueError("未知插件清单")
+    # Each script can initialise its own CUSTOM_PACKAGES. Never let that
+    # assignment clear packages from the other script. A minus wins across lists.
+    request = {}
+    for name in LISTS:
+        try:
+            items = read_list((HERE / name).read_text(encoding="utf-8-sig"))
+        except ValueError as exc:
+            raise ValueError(f"{name} 第三方插件清单错误，{exc}") from exc
+        for package, enabled in items.items():
+            request[package] = enabled and request.get(package, True)
+    return " + ".join(LISTS), request
+
+
 def pin_easytier(recipe):
     # The upstream recipe uses wget at build time. Let ImmortalWrt verify
     # and cache the official AArch64 release during make download instead.
@@ -104,6 +124,16 @@ def fetch_source(repo, revision, folders):
             shutil.copytree(Path(temp) / folder, EXTRA / Path(folder).name, symlinks=True)
         if "easytier" in folders:
             pin_easytier(EXTRA / "easytier" / "Makefile")
+            # Make the service executable in the APK itself. The upstream
+            # postinst restores a live router's backup and must not run on CI.
+            app = EXTRA / "luci-app-easytier"
+            (app / "root/etc/init.d/easytier").chmod(0o755)
+            recipe = app / "Makefile"
+            hook = "define Package/$(PKG_NAME)/postinst\n#!/bin/sh\n"
+            text = recipe.read_text()
+            if text.count(hook) != 1:
+                raise RuntimeError("EasyTier 安装脚本已更改，请核对")
+            recipe.write_text(text.replace(hook, hook + '[ -n "$${IPKG_INSTROOT}" ] && exit 0\n'))
 
 
 def app_for(name):
@@ -111,12 +141,15 @@ def app_for(name):
     return "luci-app-" + match[1] if match else name
 
 
+def app_packages(selected):
+    """Require both LuCI and the daemon, including when selected via a translation."""
+    apps = {app_for(pkg) for pkg in selected} & APP_CORES.keys()
+    return apps | {APP_CORES[app] for app in apps}
+
+
 def selection():
     """Resolve the same package names for the compiler and ImageBuilder."""
-    filename = os.environ["PLUGIN_LIST"]
-    if filename not in (*LISTS, "none"):
-        raise ValueError("未知插件清单")
-    request = read_list((HERE / filename).read_text(encoding="utf-8-sig")) if filename != "none" else {}
+    filename, request = merged_request(os.environ["PLUGIN_LIST"])
     if os.environ.get("ENABLE_STORE") == "yes":
         request["luci-app-store"] = True
 
@@ -131,21 +164,23 @@ def selection():
 
     if "luci-app-run" in selected:
         skip({"quickfile", "luci-app-quickfile", "luci-i18n-quickfile-zh-cn"},
-             "与 Run 的 Web 服务冲突，保留 Run。如需 QuickFile，请注释 luci-app-run")
+             "与 Run 的 Web 服务冲突，保留 Run。如需 QuickFile，请在两份清单中注释 luci-app-run")
     if "luci-app-store" not in selected:
         skip({"luci-app-quickstart", "luci-i18n-quickstart-zh-cn"}, "QuickStart 依赖未启用的 iStore")
     for name in sorted(selected):
         if app_for(name) in excluded:
             skip({name}, "清单已排除对应应用")
+        elif APP_CORES.get(app_for(name)) in excluded:
+            skip({name}, "清单已排除对应核心")
 
-    needed = selected | {app_for(p) for p in selected}
+    needed = selected | {app_for(p) for p in selected} | app_packages(selected)
     # iStore selects GNU tar with XZ support. xz depends on the xz-utils
     # menu without selecting it, so defconfig otherwise drops both apps.
     if needed & {"luci-app-store", "tar", "xz"}:
         needed.add("xz-utils")
     if "luci-app-store" in needed:
         needed.add("luci-compat")
-    for name in ("quickstart", "quickfile", "easytier"):
+    for name in ("quickstart", "quickfile"):
         if "luci-app-" + name in needed and name not in excluded:
             needed.add(name)
     return filename, request, selected, excluded, skipped, needed
@@ -242,6 +277,11 @@ def report(final=False):
     if not WIFI_PACKAGES <= installed:
         raise RuntimeError("R28S 板载 Wi-Fi 缺包 " + ", ".join(sorted(WIFI_PACKAGES - installed)))
     print("R28S Wi-Fi · AIC8800D80 SDIO ·", " ".join(sorted(WIFI_PACKAGES)))
+
+    requested = {pkg for pkg, on in data["request"].items() if on} - set(data["skipped"])
+    missing = app_packages(requested) - installed
+    if missing:
+        raise RuntimeError("R28S 插件缺少应用或核心 " + ", ".join(sorted(missing)))
 
     if not final and data["request"].get("luci-app-store"):
         chain = ["xz-utils", "xz", "tar", "luci-compat", "luci-app-store", "quickstart", "luci-app-quickstart"]

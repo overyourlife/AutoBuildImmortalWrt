@@ -58,6 +58,7 @@ def resolve(catalog):
         base.update({"luci-app-store", "luci-compat"})
     if "luci-app-quickstart" in needed:
         base.update({"quickstart", "luci-app-quickstart"})
+    base.update(plugins["app_packages"](selected - unknown))
     missing = (base | (selected - unknown)) - available
     for name in selected - unknown:
         app = plugins["app_for"](name)
