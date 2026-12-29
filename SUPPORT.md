@@ -68,10 +68,12 @@
 2. 确认 LAN 地址和根分区，按需勾选 iStore、Docker。LAN 默认 `192.168.100.1`，可改为末段为 1 的私有 IPv4 地址。R28S 不使用 PPPoE 选项，请留空宽带账号和密码，刷机后再设置。
 3. 在 `master` 上运行，通过板型、分区、管理地址及软件包校验后，从 [Releases](https://github.com/overyourlife/AutoBuildImmortalWrt/releases) 找到 `R28S-运行编号-尝试次数`。下载 `.img.gz` 和 `SHA256SUMS`，可用 `sha256sum -c SHA256SUMS` 验证文件。查看 `plugins.md` 了解选包结果，完整安装列表见 `firmware.manifest`。
 
-| Rockchip 菜单 | 使用的插件清单 | 默认勾选 |
-| --- | --- | --- |
-| [Build 25.12.x Rockchip](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-rockchip-25.12.x.yml) | [apk-custom-packages.sh](shell/apk-custom-packages.sh) | Docker |
-| [Build 24.10.x Rockchip](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-rockchip-immortalWrt-24.10.x.yml) | [custom-packages.sh](shell/custom-packages.sh) | iStore、Docker |
+**两个入口选 R28S 都会合并 [apk-custom-packages.sh](shell/apk-custom-packages.sh) 和 [custom-packages.sh](shell/custom-packages.sh)，按包名去重。** R28S 只读取包名，从自己的 APK 包库打包。其他机型继续使用对应版本的清单。
+
+| Rockchip 菜单 | 默认勾选 |
+| --- | --- |
+| [Build 25.12.x Rockchip](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-rockchip-25.12.x.yml) | Docker |
+| [Build 24.10.x Rockchip](https://github.com/overyourlife/AutoBuildImmortalWrt/actions/workflows/build-rockchip-immortalWrt-24.10.x.yml) | iStore、Docker |
 
 **板载 Wi-Fi 6**
 
@@ -91,8 +93,9 @@ dmesg | grep -Ei 'aic8800|aicbsp|sdio|firmware' | tail -n 50
 
 **选包和缓存**
 
-- 每次只读对应清单。用 `CUSTOM_PACKAGES="$CUSTOM_PACKAGES luci-i18n-ttyd-zh-cn"` 这样的行添加软件包，加 `#` 注释整行可取消选择。其他软件包的依赖仍可能带入该包。
-- QuickStart 需要 iStore。Run 和 QuickFile 冲突时优先保留 Run，想用 QuickFile 请注释 `luci-app-run`。PassWall 的可选 Shadowsocks Rust 客户端及服务端因上游下载失败默认关闭。需要时请显式添加 `shadowsocks-rust-sslocal` 或 `shadowsocks-rust-ssserver` 并重建。
+- 任一清单启用包名就会选中，例如 `CUSTOM_PACKAGES="$CUSTOM_PACKAGES luci-i18n-ttyd-zh-cn"`。两份都有时，请在两份中都用 `#` 注释对应行才能取消选择。应用及其中文包属于不同包名，想去掉应用时也要检查中文包和相关依赖。
+- 两份清单对同一包名有冲突时，`-包名` 优先。系统必需包、菜单开关和其他软件包的依赖仍可能带入该包。清单里有包名但当前源码没有对应配方时，查看发布页的跳过原因。
+- QuickStart 需要 iStore。Run 和 QuickFile 冲突时优先保留 Run，想用 QuickFile 请在两份清单中都注释 `luci-app-run`。PassWall 的可选 Shadowsocks Rust 客户端及服务端因上游下载失败默认关闭。需要时请显式添加 `shadowsocks-rust-sslocal` 或 `shadowsocks-rust-ssserver` 并重建。
 - 菜单自动选择匹配的 ImageBuilder，复用时沿用其中的内核和包版本。首次运行、包库过期或新增包不在库中时会从源码重建。缺少配方的包会在报告中标明。ImageBuilder 和索引保存在 Actions Artifacts，最长 90 天。删除对应运行也会清除这些文件。
 - 标为「内部调用」的流程仅供 Rockchip 菜单使用。更新工作流文件不会自行发布固件。
 
@@ -105,7 +108,7 @@ dmesg | grep -Ei 'aic8800|aicbsp|sdio|firmware' | tail -n 50
 | --- | --- |
 | `R28S_BUILD_MODE` | 手动运行默认 `auto`。设为 `fast` 时没有匹配的包库就停止，`rebuild` 则从最新源码重建并打包。 |
 | `R28S_BASE_ONLY` | 设为 `true` 可跳过自定义清单，仍按开关安装 iStore 和 Docker。 |
-| `R28S_WEEKLY` | 设为 `true` 后由 25.12.x 工作流在每周日北京时间 03:23 定时重建发布，默认使用 APK 清单、1 GiB 根分区，关闭 Docker 和 iStore。 |
+| `R28S_WEEKLY` | 设为 `true` 后由 25.12.x 工作流在每周日北京时间 03:23 定时重建发布，默认合并两份清单、使用 1 GiB 根分区，关闭 Docker 和 iStore。 |
 
 通过 API 调用 Rockchip 菜单时，`enable_store`、`include_docker`、`enable_pppoe` 均使用布尔值 `true` 或 `false`。其他机型可预设 PPPoE，但拨号信息会写入公开固件，建议刷机后再配置。
 
