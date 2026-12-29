@@ -154,6 +154,20 @@ on:
         options:
           - 'yes'
           - 'no'
+      luci_theme:
+        description: "选择默认主题皮肤"
+        required: false
+        default: "Argon主题"
+        type: choice
+        options:
+          - 'Carbon主题'
+          - 'Argon主题'
+          - 'Aurora极光主题'
+      enable_runinstaller:
+        description: "集成 Run安装器"
+        required: false
+        type: boolean
+        default: true
       enable_store:
         description: "集成 store 商店"
         required: false
@@ -197,6 +211,11 @@ jobs:
       - name: Debug workspace contents
         run: ls -R
       
+      - name: 应用官方 ImageBuilder 的主题和 Run 设置
+        env:
+          LUCI_THEME: ${{ inputs.luci_theme }}
+          ENABLE_RUNINSTALLER: ${{ inputs.enable_runinstaller }}
+        run: bash shell/prepare-imagebuilder-ui.sh shell/custom-packages.sh files/etc/uci-defaults
       - name: Enable Store integration
         run: |
           if [ "${{ github.event.inputs.enable_store }}" == "true" ]; then
